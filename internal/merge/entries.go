@@ -25,7 +25,7 @@ func (c *cmp) entries(path string, l, a, o []any) val {
 		am, aok := av.(map[string]any)
 		v := val{map[string]any{}, map[string]any{}}
 		if !lok || !aok {
-			v = c.scalar(p, lv, av, ov)
+			v = c.leaf(p, c.statusBy(samePresent, lv, av, ov), lv, av, ov)
 		} else {
 			om, _ := ov.(map[string]any)
 			for _, k := range keys(lm, am) {

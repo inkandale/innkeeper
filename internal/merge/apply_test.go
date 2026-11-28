@@ -284,19 +284,15 @@ func TestApplyRoundTrip(t *testing.T) {
 	}
 }
 
-// normal drops empty prose, list and entries values and ignores entry and key
-// order, which Compare does not count as changes.
+// normal drops empty values at any depth and ignores entry and key order,
+// which Compare does not count as changes.
 func normal(t *testing.T, s Schema, raw string) string {
 	t.Helper()
 	m, err := decode(json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range m {
-		if (s[k] == Prose || s[k] == List || s[k] == Entries) && empty(v) {
-			delete(m, k)
-		}
-	}
+	prune(m)
 	if es, ok := m["entries"].([]any); ok {
 		for _, e := range es {
 			e := e.(map[string]any)
@@ -305,6 +301,20 @@ func normal(t *testing.T, s Schema, raw string) string {
 		slices.SortFunc(es, func(x, y any) int { return strings.Compare(string(enc(x)), string(enc(y))) })
 	}
 	return string(enc(m))
+}
+
+// prune deletes members that are null, "", [] or {} once pruned.
+func prune(m map[string]any) {
+	for k, v := range m {
+		if sub, ok := v.(map[string]any); ok {
+			prune(sub)
+			if len(sub) == 0 {
+				delete(m, k)
+			}
+		} else if v == nil || empty(v) {
+			delete(m, k)
+		}
+	}
 }
 
 func TestDiff(t *testing.T) {

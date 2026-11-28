@@ -9,6 +9,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/inkandale/innkeeper/cardhash"
 )
 
 type Hunk struct {
@@ -220,7 +222,11 @@ func (c *cmp) field(path string, k Kind, l, a, o any) (Kind, val) {
 
 func (c *cmp) prose(path, l, a, o string) val {
 	var base, app strings.Builder
-	for i, s := range hunks(sentences(l), sentences(a), sentences(o), c.hasAnc) {
+	ls, as, os := sentences(l), sentences(a), sentences(o)
+	// Diff with LF line endings, as the content hash sees them, but keep each
+	// side's own tokens so a same hunk never rewrites the library's text.
+	for i, s := range hunks(lf(ls), lf(as), lf(os), c.hasAnc) {
+		s.lib, s.app, s.anc = next(&ls, len(s.lib)), next(&as, len(s.app)), next(&os, len(s.anc))
 		lt, at, ot := strings.Join(s.lib, ""), strings.Join(s.app, ""), strings.Join(s.anc, "")
 		h := Hunk{ID: fmt.Sprintf("%s#%d", path, i), Status: s.status}
 		if lt != "" {
@@ -240,6 +246,21 @@ func (c *cmp) prose(path, l, a, o string) val {
 		app.WriteString(strings.Join(tokens(ta, s.lib, s.app), ""))
 	}
 	return val{base.String(), app.String()}
+}
+
+func lf(ts []string) []string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = strings.ReplaceAll(t, "\r\n", "\n")
+	}
+	return out
+}
+
+// next takes the first n tokens off ts.
+func next(ts *[]string, n int) []string {
+	out := (*ts)[:n]
+	*ts = (*ts)[n:]
+	return out
 }
 
 func wordSpans(l, a string) []Span {
@@ -343,12 +364,17 @@ func (c *cmp) leaf(path string, st Status, l, a, o any) val {
 }
 
 func (c *cmp) status(l, a, o any) Status {
+	return c.statusBy(same, l, a, o)
+}
+
+// statusBy is status with eq deciding which values are the same.
+func (c *cmp) statusBy(eq func(x, y any) bool, l, a, o any) Status {
 	switch {
-	case same(l, a):
+	case eq(l, a):
 		return Same
-	case c.hasAnc && same(a, o):
+	case c.hasAnc && eq(a, o):
 		return AutoLibrary
-	case c.hasAnc && same(l, o):
+	case c.hasAnc && eq(l, o):
 		return AutoApp
 	}
 	_, lgone := l.(missing)
@@ -365,13 +391,27 @@ func (c *cmp) status(l, a, o any) Status {
 	return Conflict
 }
 
+// same reports whether x and y are equal as the content hash normalizes them,
+// so what the hash ignores ([] for absent, CRLF for LF) is never a change.
 func same(x, y any) bool {
+	return normHash(x) == normHash(y)
+}
+
+// samePresent is same for array elements, which the content hash keeps even
+// when empty, so only an absent element matches an absent one.
+func samePresent(x, y any) bool {
 	_, xm := x.(missing)
 	_, ym := y.(missing)
-	if xm || ym {
-		return xm == ym
+	return xm == ym && same(x, y)
+}
+
+func normHash(v any) string {
+	m := map[string]any{}
+	if _, gone := v.(missing); !gone {
+		m["v"] = v
 	}
-	return bytes.Equal(enc(x), enc(y))
+	h, _ := cardhash.ContentHash(enc(m)) // an object always hashes
+	return h
 }
 
 // enc is canonical compact JSON (sorted keys) without HTML escaping, which

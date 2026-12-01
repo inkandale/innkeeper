@@ -278,7 +278,7 @@ func TestApplyRoundTrip(t *testing.T) {
 			t.Fatalf("def library:\nlib  %s\napp  %s\nbase %s\nover %s", lib, app, base, over)
 		}
 		base, over = apply(t, s, lib, app, "", nil, ChooseApp)
-		if normal(t, s, base) != normal(t, s, app) || over != "" {
+		if normal(t, base) != normal(t, app) || over != "" {
 			t.Fatalf("def app:\nlib  %s\napp  %s\nbase %s\nover %s", lib, app, base, over)
 		}
 	}
@@ -286,7 +286,7 @@ func TestApplyRoundTrip(t *testing.T) {
 
 // normal drops empty values at any depth and ignores entry and key order,
 // which Compare does not count as changes.
-func normal(t *testing.T, s Schema, raw string) string {
+func normal(t *testing.T, raw string) string {
 	t.Helper()
 	m, err := decode(json.RawMessage(raw))
 	if err != nil {

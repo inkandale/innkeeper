@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
-import { api, must, nextKey, safeNext } from "../api/client";
+import { api, firstLoginDocs, must, mustOk, nextKey, safeNext } from "../api/client";
 import type { components } from "../api/schema";
 import { formFields, type Field } from "./fields";
 import { Loading } from "../shell/Loading";
@@ -37,7 +37,7 @@ export function Login() {
     ) : (
       <p>
         No login provider is set up.{" "}
-        <a href="https://github.com/inkandale/innkeeper/blob/main/docs/running.md#first-login" target="_blank" rel="noreferrer">
+        <a href={firstLoginDocs} target="_blank" rel="noreferrer">
           How to add one
         </a>
       </p>
@@ -62,8 +62,12 @@ export function Login() {
 function ProviderLogin({ provider }: { provider: Provider }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const complete = useMutation({
+    mutationFn: async (values: Record<string, string>) =>
+      mustOk(await api.POST("/auth/{id}/complete", { params: { path: { id: provider.id } }, body: { params: values } })),
+    onSuccess: () => navigate(safeNext(params.get("next")), { replace: true }),
+    meta: { toast: false },
+  });
   const begin = useQuery({
     queryKey: ["login-begin", provider.id],
     queryFn: async () => must(await api.POST("/auth/{id}/begin", { params: { path: { id: provider.id } } })),
@@ -89,27 +93,10 @@ function ProviderLogin({ provider }: { provider: Provider }) {
   if (redirect) return null;
   const fields: Field[] = formFields(begin.data.form);
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const values = Object.fromEntries(
-      fields.map((f) => [f.name, String(new FormData(e.currentTarget).get(f.name) ?? "")]),
-    );
-    setPending(true);
-    try {
-      const res = await api.POST("/auth/{id}/complete", {
-        params: { path: { id: provider.id } },
-        body: { params: values },
-      });
-      if (!res.response.ok) {
-        setError((res.error as { detail?: string } | undefined)?.detail ?? res.response.statusText);
-        return;
-      }
-      navigate(safeNext(params.get("next")), { replace: true });
-    } catch {
-      setError("Can't reach the server. Check that it's running, then try again.");
-    } finally {
-      setPending(false);
-    }
+    const data = new FormData(e.currentTarget);
+    complete.mutate(Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")])));
   }
 
   return (
@@ -126,8 +113,8 @@ function ProviderLogin({ provider }: { provider: Provider }) {
           />
         </label>
       ))}
-      {error && <p className="error">{error}</p>}
-      <button className="button primary" type="submit" disabled={pending}>
+      {complete.isError && <p className="error">{complete.error.message}</p>}
+      <button className="button primary" type="submit" disabled={complete.isPending}>
         Log in
       </button>
     </form>

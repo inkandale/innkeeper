@@ -170,37 +170,34 @@ export function Changes() {
   });
 
   const sourceActions = (r: ChangeRow, c: AppChange) => {
-    const button = (text: string, act: "dismiss" | "pause" | "remove") => (
-      <button
-        className="button"
-        disabled={source.isPending}
-        onClick={() =>
-          act === "remove"
-            ? ask({
-                title: `Stop following ${r.name} on ${siteOf(c.remote_id ?? "")}?`,
-                body: <p>The {r.kind} stays in the library, but Innkeeper stops checking the site for updates.</p>,
-                confirmLabel: "Remove source",
-                danger: true,
-                onConfirm: () => source.mutate({ r, c, act }),
-              })
-            : source.mutate({ r, c, act })
-        }
-      >
+    const button = (text: string, onClick: () => void) => (
+      <button className="button" disabled={source.isPending} onClick={onClick}>
         {text}
       </button>
+    );
+    const ignore = button("Ignore this change", () => source.mutate({ r, c, act: "dismiss" }));
+    const ignoreAll = button("Ignore all", () => source.mutate({ r, c, act: "pause" }));
+    const remove = button("Remove source", () =>
+      ask({
+        title: `Stop following ${r.name} on ${siteOf(c.remote_id ?? "")}?`,
+        body: <p>The {r.kind} stays in the library, but Innkeeper stops checking the site for updates.</p>,
+        confirmLabel: "Remove source",
+        danger: true,
+        onConfirm: () => source.mutate({ r, c, act: "remove" }),
+      }),
     );
     switch (c.state) {
       case "update":
         return (
           <>
             <Link to={changePath({ ...c, kind: r.kind, card_id: r.card_id, lorebook_id: r.lorebook_id }, filter)}>Review</Link>{" "}
-            {button("Ignore this change", "dismiss")} {button("Ignore all", "pause")}
+            {ignore} {ignoreAll}
           </>
         );
       case "missing":
         return (
           <>
-            {button("Ignore all", "pause")} {button("Remove source", "remove")}
+            {ignoreAll} {remove}
           </>
         );
       default:

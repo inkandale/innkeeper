@@ -339,7 +339,7 @@ func (c *cmp) json(path string, l, a, o any) val {
 }
 
 func (c *cmp) scalar(path string, l, a, o any) val {
-	return c.leaf(path, c.status(l, a, o), l, a, o)
+	return c.leaf(path, c.status(normHash, l, a, o), l, a, o)
 }
 
 func (c *cmp) leaf(path string, st Status, l, a, o any) val {
@@ -363,18 +363,15 @@ func (c *cmp) leaf(path string, st Status, l, a, o any) val {
 	return val{side(tb), side(ta)}
 }
 
-func (c *cmp) status(l, a, o any) Status {
-	return c.statusBy(same, l, a, o)
-}
-
-// statusBy is status with eq deciding which values are the same.
-func (c *cmp) statusBy(eq func(x, y any) bool, l, a, o any) Status {
+// status compares l, a and o by key, which maps equal values to equal strings.
+func (c *cmp) status(key func(any) string, l, a, o any) Status {
+	kl, ka, ko := key(l), key(a), key(o)
 	switch {
-	case eq(l, a):
+	case kl == ka:
 		return Same
-	case c.hasAnc && eq(a, o):
+	case c.hasAnc && ka == ko:
 		return AutoLibrary
-	case c.hasAnc && eq(l, o):
+	case c.hasAnc && kl == ko:
 		return AutoApp
 	}
 	_, lgone := l.(missing)
@@ -391,20 +388,22 @@ func (c *cmp) statusBy(eq func(x, y any) bool, l, a, o any) Status {
 	return Conflict
 }
 
-// same reports whether x and y are equal as the content hash normalizes them,
-// so what the hash ignores ([] for absent, CRLF for LF) is never a change.
+// same reports whether x and y are equal as the content hash normalizes them.
 func same(x, y any) bool {
 	return normHash(x) == normHash(y)
 }
 
-// samePresent is same for array elements, which the content hash keeps even
-// when empty, so only an absent element matches an absent one.
-func samePresent(x, y any) bool {
-	_, xm := x.(missing)
-	_, ym := y.(missing)
-	return xm == ym && same(x, y)
+// presentHash is normHash for array elements, which the content hash keeps
+// even when empty, so only an absent element matches an absent one.
+func presentHash(v any) string {
+	if _, gone := v.(missing); gone {
+		return "missing" // never a hex hash
+	}
+	return normHash(v)
 }
 
+// normHash keys v as the content hash normalizes it, so what the hash ignores
+// ([] for absent, CRLF for LF) is never a change.
 func normHash(v any) string {
 	m := map[string]any{}
 	if _, gone := v.(missing); !gone {

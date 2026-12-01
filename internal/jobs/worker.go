@@ -320,14 +320,18 @@ func (w *Worker) execute(ctx context.Context, j *Job) {
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), w.Lease)
 	defer fcancel()
 	st := run.current()
-	err = w.Queue.finish(fctx, j, w.id, st, o)
-	for err != nil && !errors.Is(err, ErrLeaseLost) && fctx.Err() == nil {
+	for {
+		err = w.Queue.finish(fctx, j, w.id, st, o)
+		if err == nil || errors.Is(err, ErrLeaseLost) {
+			break
+		}
 		log.Warn("finish job, retrying", "err", err)
 		select {
 		case <-fctx.Done():
 		case <-time.After(time.Second):
-			err = w.Queue.finish(fctx, j, w.id, st, o)
+			continue
 		}
+		break
 	}
 	if err != nil {
 		if errors.Is(err, ErrLeaseLost) {

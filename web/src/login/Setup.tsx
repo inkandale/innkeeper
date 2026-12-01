@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, ApiError, must } from "../api/client";
+import { api, ApiError, firstLoginDocs, must, mustOk } from "../api/client";
 import { formFields } from "./fields";
 import { Loading } from "../shell/Loading";
 import { Mark } from "../shell/Mark";
@@ -27,7 +27,7 @@ export function Setup() {
     body = (
       <p>
         No installed login plugin can claim a server.{" "}
-        <a href="https://github.com/inkandale/innkeeper/blob/main/docs/running.md#first-login" target="_blank" rel="noreferrer">
+        <a href={firstLoginDocs} target="_blank" rel="noreferrer">
           How to add one
         </a>
       </p>
@@ -56,27 +56,19 @@ export function Setup() {
 
 function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
   const navigate = useNavigate();
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
   const fields = formFields(form);
+  const claim = useMutation({
+    mutationFn: async (data: FormData) => {
+      const params = Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")]));
+      mustOk(await api.POST("/setup", { body: { code: String(data.get("code") ?? ""), plugin, params } }));
+    },
+    onSuccess: () => navigate("/", { replace: true }),
+    meta: { toast: false },
+  });
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    const params = Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")]));
-    setPending(true);
-    try {
-      const res = await api.POST("/setup", { body: { code: String(data.get("code") ?? ""), plugin, params } });
-      if (!res.response.ok) {
-        setError((res.error as { detail?: string } | undefined)?.detail ?? res.response.statusText);
-        return;
-      }
-      navigate("/", { replace: true });
-    } catch {
-      setError("Can't reach the server. Check that it's running, then try again.");
-    } finally {
-      setPending(false);
-    }
+    claim.mutate(new FormData(e.currentTarget));
   }
 
   return (
@@ -102,8 +94,8 @@ function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
           />
         </label>
       ))}
-      {error && <p className="error">{error}</p>}
-      <button className="button primary" type="submit" disabled={pending}>
+      {claim.isError && <p className="error">{claim.error.message}</p>}
+      <button className="button primary" type="submit" disabled={claim.isPending}>
         Claim this server
       </button>
       <p className="hint">

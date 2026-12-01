@@ -25,7 +25,7 @@ func (c *cmp) entries(path string, l, a, o []any) val {
 		am, aok := av.(map[string]any)
 		v := val{map[string]any{}, map[string]any{}}
 		if !lok || !aok {
-			v = c.leaf(p, c.statusBy(samePresent, lv, av, ov), lv, av, ov)
+			v = c.leaf(p, c.status(presentHash, lv, av, ov), lv, av, ov)
 		} else {
 			om, _ := ov.(map[string]any)
 			for _, k := range keys(lm, am) {
@@ -33,7 +33,7 @@ func (c *cmp) entries(path string, l, a, o []any) val {
 				var kv val
 				if k == "keys" || k == "secondary_keys" {
 					// apps treat key lists as sets, so only membership is a change
-					kv = c.leaf(kp, c.status(sorted(kl), sorted(ka), sorted(ko)), kl, ka, ko)
+					kv = c.leaf(kp, c.status(normHash, sorted(kl), sorted(ka), sorted(ko)), kl, ka, ko)
 				} else {
 					_, kv = c.field(kp, entry[k], kl, ka, ko)
 				}

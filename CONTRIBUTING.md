@@ -1,6 +1,7 @@
 # Contributing
 
-Rules for code changes are in [AGENTS.md](AGENTS.md). Design:
+Rules for code changes are in [AGENTS.md](AGENTS.md). Who Innkeeper is
+for: [docs/personas.md](docs/personas.md). Design:
 [docs/superpowers/specs/2026-10-03-innkeeper-core-design.md](docs/superpowers/specs/2026-10-03-innkeeper-core-design.md).
 
 ## Development

@@ -30,14 +30,17 @@ func (s *Service) Check(ctx context.Context, id int64) (Binding, error) {
 	if err != nil {
 		return Binding{}, err
 	}
-	state, seen, avatar := remoteUnknown, any(nil), ""
+	state, seen, avatar, avatarBlob := remoteUnknown, any(nil), "", ""
 	if info.Pull {
 		var data json.RawMessage
 		var hash string
 		if b.push {
 			data, hash, err = s.fetch(ctx, b.k, inst, info, b.remoteID)
 		} else {
-			data, hash, avatar, err = s.fetchFollowed(ctx, b.k, inst, info, b.remoteID)
+			data, hash, avatarBlob, err = s.fetchFollowed(ctx, b.k, inst, info, b.remoteID)
+			if err == nil {
+				avatar, err = s.lib.AvatarKey(ctx, avatarBlob)
+			}
 		}
 		switch {
 		case remoteNotFound(err):
@@ -59,15 +62,45 @@ func (s *Service) Check(ctx context.Context, id int64) (Binding, error) {
 	if !b.push && (state == remoteUnchanged || state == remoteChanged) {
 		accept = &avatar
 	}
-	if err := s.record(ctx, id, b, state, seen, accept); err != nil {
+	var seenAvatar *string
+	if state == remoteChanged && avatarBlob != "" {
+		seenAvatar = &avatarBlob
+	}
+	if err := s.record(ctx, id, b, state, seen, accept, seenAvatar); err != nil {
 		return Binding{}, err
 	}
-	return s.Binding(ctx, id)
+	got, err := s.Binding(ctx, id)
+	if err != nil || state != remoteMissing || b.push {
+		return got, err
+	}
+	return got, s.unfollowGone(ctx, b, id)
+}
+
+// unfollowGone removes the source a followed binding's item is gone from,
+// and the binding with it, since there is nothing left to follow. The source
+// is marked gone for the Sync page's notice. A binding a resolve or newer
+// check settled since is left alone.
+func (s *Service) unfollowGone(ctx context.Context, b stored, id int64) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var state string
+		err := tx.QueryRow(ctx, `SELECT remote_state FROM binding WHERE id = $1 FOR UPDATE`, id).Scan(&state)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && state != remoteMissing {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE `+b.k.SourceTable+` SET removed_at = now(), gone_at = now()
+			WHERE `+b.k.FK+` = $1 AND removed_at IS NULL AND kind || ':' || ref = $2`, b.id, b.remoteID); err != nil {
+			return err
+		}
+		return unfollow(ctx, tx, b.k, b.instanceID, b.id, nil)
+	})
 }
 
 // fetchFollowed is fetch for a followed source, projected as review projects
-// it. It also stores the site's avatar as a blob and returns its avatarKey,
-// since a new avatar is an update too.
+// it. It also stores the site's avatar as a blob and returns its SHA-256, ""
+// for none, since a new avatar is an update too.
 //
 // ponytail: stores the avatar on every check; unreferenced blobs are
 // collected after a day. Ask the plugin for a hash first if that grows.
@@ -94,20 +127,20 @@ func (s *Service) fetchFollowed(ctx context.Context, k kind, inst pluginhost.Ins
 	if err != nil {
 		return nil, "", "", err
 	}
-	avatar, err := s.lib.AvatarKey(ctx, blob.SHA256)
-	return data, hash, avatar, err
+	return data, hash, blob.SHA256, nil
 }
 
 // record stores what a check found, unless a push or resolve landed since b
 // was read. It guards on version alone: the accepted hash can't tell, because
 // a push of identical content leaves it unchanged. The guard must be a column
 // of the row, since a subquery would keep the statement's old snapshot when
-// the UPDATE waits on a push's row lock. avatar fills only a NULL avatar_hash.
-func (s *Service) record(ctx context.Context, id int64, b stored, state string, seen any, avatar *string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE binding SET remote_state = $2, seen_data = $3,
+// the UPDATE waits on a push's row lock. avatar fills only a NULL avatar_hash;
+// seenAvatar is the blob of a changed followed source's avatar.
+func (s *Service) record(ctx context.Context, id int64, b stored, state string, seen any, avatar, seenAvatar *string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE binding SET remote_state = $2, seen_data = $3, seen_avatar = $6,
 		checked_at = CASE WHEN $2 = 'unknown' THEN NULL ELSE now() END,
 		avatar_hash = coalesce(avatar_hash, $5), check_failures = 0, check_error = NULL
-		WHERE id = $1 AND version = $4`, id, state, seen, b.version, avatar)
+		WHERE id = $1 AND version = $4`, id, state, seen, b.version, avatar, seenAvatar)
 	// Another binding took the ID while this one was missing, so the app's
 	// item there is a different one, and this binding stays missing.
 	if db.IsCode(err, db.UniqueViolation) && b.remoteState == remoteMissing {

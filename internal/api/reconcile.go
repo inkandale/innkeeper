@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -52,6 +53,12 @@ type changesIn struct {
 
 type changesOut struct{ Body targets.Changes }
 
+type dismissGoneIn struct {
+	Body struct {
+		Before time.Time `json:"before" doc:"The newest gone_at the owner saw"`
+	}
+}
+
 func (s *Server) reconcileRoutes(api huma.API) {
 	tags := []string{"Sync"}
 
@@ -96,6 +103,14 @@ func (s *Server) reconcileRoutes(api huma.API) {
 				return nil, s.fail(err)
 			}
 			return &changesOut{Body: ch}, nil
+		})
+
+	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "dismiss-gone-sources", Method: http.MethodPost,
+		Path: "/sync/gone/dismiss", Summary: "Dismiss the notice of sources found gone from their sites", Tags: tags,
+		Description:   "Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.",
+		DefaultStatus: http.StatusNoContent},
+		func(ctx context.Context, in *dismissGoneIn) (*struct{}, error) {
+			return nil, s.fail(s.Targets.DismissGone(ctx, in.Body.Before))
 		})
 
 	registerMoved(api, huma.Operation{OperationID: "compare-card-item", Method: http.MethodGet,

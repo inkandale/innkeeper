@@ -24,6 +24,7 @@ type (
 	ChangeRow       = wire.ChangeRow
 	Changes         = wire.Changes
 	ChangesFilter   = wire.ChangesFilter
+	GoneSource      = wire.GoneSource
 )
 
 const (

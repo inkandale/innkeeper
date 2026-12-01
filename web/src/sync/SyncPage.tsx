@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { api, followers, must, withCapability } from "../api/client";
+import { api, followers, must, mustOk, withCapability } from "../api/client";
+import type { components } from "../api/schema";
 import { changeCountsQuery, instancesQuery, librariesQuery, pluginsQuery } from "../api/queries";
 import { age, finished, useJob, type Job } from "../settings/jobUtil";
 import { useLibrary } from "../shell/library";
@@ -173,8 +174,37 @@ export function Sync() {
               Check for updates
             </button>
           </div>
+          {!!changes.data?.gone?.length && <GoneNotice gone={changes.data.gone} />}
         </section>
       )}
     </section>
+  );
+}
+
+/** GoneNotice names the cards and lorebooks a source check found gone from their sites, which are no longer followed. */
+function GoneNotice({ gone }: { gone: components["schemas"]["GoneSource"][] }) {
+  const qc = useQueryClient();
+  const dismiss = useMutation({
+    // Up to the newest shown, so a source found gone after this render stays listed.
+    mutationFn: async () => {
+      const before = gone.reduce((max, g) => (g.gone_at > max ? g.gone_at : max), "");
+      mustOk(await api.POST("/sync/gone/dismiss", { body: { before } }));
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["sync", "changes"] }),
+  });
+  return (
+    <p className="muted">
+      {gone.length === 1 ? "1 item is" : `${gone.length} items are`} gone from their sites and no longer followed:{" "}
+      {gone.map((g, n) => (
+        <span key={`${g.kind}-${g.id}`}>
+          {n > 0 && ", "}
+          <Link to={`/${g.kind === "lorebook" ? "lorebooks" : "cards"}/${g.id}`}>{g.name || `${g.kind} ${g.id}`}</Link>
+        </span>
+      ))}
+      .{" "}
+      <button className="link-button" disabled={dismiss.isPending} onClick={() => dismiss.mutate()}>
+        Dismiss
+      </button>
+    </p>
   );
 }

@@ -20,8 +20,8 @@ func TestMigrateTwice(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migration`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 60 {
-		t.Fatalf("schema_migration has %d rows, want 60", n)
+	if n != 61 {
+		t.Fatalf("schema_migration has %d rows, want 61", n)
 	}
 }
 

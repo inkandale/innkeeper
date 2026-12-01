@@ -394,6 +394,7 @@ func TestACardIsCheckedThroughOnlyThePluginsThatFollowItsSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", vyrCard, "")
 	e.follow(card)
 }
 
@@ -433,12 +434,100 @@ func TestFailedChecksOfASourceAreCounted(t *testing.T) {
 	}
 }
 
-func TestASourceGoneFromTheSiteIsMissing(t *testing.T) {
+func TestASourceGoneFromTheSiteIsNoLongerFollowed(t *testing.T) {
 	e := setup(t, nil)
 	e.addUpstream(nil)
 	card := e.imported("vyr", vyrCard)
-	if b := e.follow(card); b.RemoteState != remoteMissing || b.CheckFailures != 0 {
-		t.Fatalf("binding = %+v", b)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.s.Bindings(e.ctx, library.Card, card); slices.ContainsFunc(list, func(b Binding) bool { return !b.Push && !b.Imported }) {
+		t.Fatalf("bindings = %+v, want the followed one gone", list)
+	}
+	if srcs, _ := e.lib.Cards.Sources(e.ctx, card); len(srcs) != 0 {
+		t.Fatalf("sources = %+v, want it removed", srcs)
+	}
+	ch, err := e.s.Changes(e.ctx, ChangesFilter{})
+	if err != nil || len(ch.Gone) != 1 || ch.Gone[0].ID != card || ch.Gone[0].Name != "Vyr" || len(ch.Rows) != 0 {
+		t.Fatalf("changes = %+v, %v", ch, err)
+	}
+	if err := e.s.DismissGone(e.ctx, ch.Gone[0].GoneAt); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 0 {
+		t.Fatalf("after dismissing = %+v", ch.Gone)
+	}
+}
+
+func TestDismissingGoneSourcesKeepsOnesFoundLater(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	first, later := e.imported("vyr", vyrCard), e.imported("dain", vyrCard)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, first); err != nil {
+		t.Fatal(err)
+	}
+	ch, _ := e.s.Changes(e.ctx, ChangesFilter{})
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.DismissGone(e.ctx, ch.Gone[0].GoneAt); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 1 || ch.Gone[0].ID != later {
+		t.Fatalf("gone = %+v, want only card %d", ch.Gone, later)
+	}
+}
+
+func TestReaddingAGoneSourceClearsItsNotice(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.lib.Cards.AddSource(e.ctx, card, library.Source{Kind: "fake", Ref: "vyr"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 0 {
+		t.Fatalf("gone = %+v", ch.Gone)
+	}
+}
+
+func TestAcknowledgingASourceUpdateAcceptsTheSitesCopy(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
+	e.follow(card)
+	before := e.revisions(card)
+	if err := e.s.AcknowledgeSourceUpdates(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if cards, _ := e.followedStates(); len(cards) != 0 || e.revisions(card) != before {
+		t.Fatalf("entries = %+v; revisions %d, want %d", cards, e.revisions(card), before)
+	}
+	if got := e.follow(card); got.RemoteState != remoteUnchanged {
+		t.Fatalf("checked again = %+v", got)
+	}
+	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone, again."}, "")
+	if got := e.follow(card); got.RemoteState != remoteChanged {
+		t.Fatalf("after another change = %+v", got)
+	}
+}
+
+func TestAcknowledgingANewAvatarAcceptsIt(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", vyrCard, patternPNG(t, func(x, _ int) uint8 { return uint8(x / 8 % 2 * 255) }))
+	e.follow(card)
+	e.publish("vyr", vyrCard, patternPNG(t, func(x, y int) uint8 { return uint8((x-32)*(x-32)+(y-32)*(y-32)) / 128 * 255 }))
+	e.follow(card)
+	if err := e.s.AcknowledgeSourceUpdates(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.follow(card); got.RemoteState != remoteUnchanged {
+		t.Fatalf("after acknowledging the avatar = %+v", got)
 	}
 }
 
@@ -508,22 +597,25 @@ func TestChangesListSourceUpdates(t *testing.T) {
 	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
 	e.publish("paused", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
 	e.publish("same", vyrCard, "")
-	for _, c := range []int64{changed, gone, same} {
+	for _, c := range []int64{changed, same} {
 		e.follow(c)
 	}
 	if _, err := e.s.SetPaused(e.ctx, e.follow(paused).ID, true); err != nil {
 		t.Fatal(err)
 	}
 	e.update(same, func(ed *library.Edit) { ed.Data = setField(ed.Data, "description", "My red dragon.") })
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, gone); err != nil {
+		t.Fatal(err)
+	}
 	cards, _ := e.followedStates()
-	if cards[changed].State != ChangeUpdate || cards[gone].State != ChangeMissing || len(cards) != 2 {
+	if cards[changed].State != ChangeUpdate || len(cards) != 1 {
 		t.Fatalf("entries = %+v", cards)
 	}
 	srcs, _ := e.lib.Cards.Sources(e.ctx, changed)
 	if err := e.lib.Cards.RemoveSource(e.ctx, changed, srcs[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if cards, _ := e.followedStates(); len(cards) != 1 {
+	if cards, _ := e.followedStates(); len(cards) != 0 {
 		t.Fatalf("after removing a source = %+v", cards)
 	}
 }

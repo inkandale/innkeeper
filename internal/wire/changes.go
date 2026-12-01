@@ -1,5 +1,7 @@
 package wire
 
+import "time"
+
 // App states in the changes queue.
 const (
 	ChangeDiffers     = "differs"
@@ -47,9 +49,22 @@ type ChangeRow struct {
 	Apps       []AppChange `json:"apps"`
 }
 
+// GoneSource is a site source a check found its item gone from, so it was
+// removed and is no longer followed.
+type GoneSource struct {
+	Kind string `json:"kind" enum:"card,lorebook"`
+	// ID is the card's or lorebook's.
+	ID     int64     `json:"id"`
+	Name   string    `json:"name"`
+	URL    string    `json:"url,omitempty"`
+	GoneAt time.Time `json:"gone_at"`
+}
+
 // Changes is the changes queue.
 type Changes struct {
 	Rows []ChangeRow `json:"rows"`
+	// Gone lists the sources found gone that the owner hasn't dismissed, newest first.
+	Gone []GoneSource `json:"gone"`
 	// Counts are by instance ID, then state, before any filter.
 	Counts map[int64]map[string]int `json:"counts"`
 }

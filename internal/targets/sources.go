@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/inkandale/innkeeper/cardhash"
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/merge"
 	"github.com/inkandale/innkeeper/protocol"
@@ -324,6 +325,53 @@ func (s *Service) Dismiss(ctx context.Context, id int64, appHash string) (Bindin
 		return Binding{}, err
 	}
 	return s.Binding(ctx, id)
+}
+
+// AcknowledgeSourceUpdates accepts the waiting update of each of the
+// entity's followed and imported sources, since the owner edited the entity
+// after it arrived. The next change on the site shows again.
+//
+// ponytail: a site that dropped its avatar has no seen_avatar blob, so the
+// accepted avatar stays and the next check shows that update again.
+func (s *Service) AcknowledgeSourceUpdates(ctx context.Context, lk *library.Kind, id int64) error {
+	k := targetKind(lk)
+	rows, err := s.pool.Query(ctx, `SELECT id, version, seen_data, coalesce(seen_avatar, '') FROM binding
+		WHERE `+k.FK+` = $1 AND NOT push AND remote_state = 'changed' AND seen_data IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	type waiting struct {
+		id, version int64
+		seen        []byte
+		avatar      string
+	}
+	ws, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (waiting, error) {
+		var w waiting
+		err := row.Scan(&w.id, &w.version, &w.seen, &w.avatar)
+		return w, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, w := range ws {
+		hash, err := cardhash.ContentHash(w.seen)
+		if err != nil {
+			return fmt.Errorf("binding %d seen copy: %w", w.id, err)
+		}
+		key, err := s.lib.AvatarKey(ctx, w.avatar)
+		if err != nil {
+			return err
+		}
+		// Guarded on version, so a resolve that landed meanwhile wins.
+		if _, err := s.pool.Exec(ctx, `UPDATE binding SET remote_state = 'unchanged', accepted_data = seen_data,
+				accepted_hash = $2, accepted_created = coalesce(seen_created, accepted_created),
+				avatar_hash = CASE WHEN seen_avatar IS NULL THEN avatar_hash ELSE $3 END,
+				seen_data = NULL, seen_avatar = NULL, seen_created = NULL, version = version + 1
+			WHERE id = $1 AND version = $4`, w.id, hash, key, w.version); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // bindingEntity is the kind and ID of what b binds.

@@ -47,7 +47,7 @@ func (s *Entities) AddSource(ctx context.Context, id int64, src Source) (Source,
 	}
 	rows, err := s.pool.Query(ctx, `INSERT INTO `+s.k.SourceTable+` (`+s.k.FK+`, kind, ref, external_id, url, linked_by)
 		VALUES ($1, $2, $3, nullif($4, ''), nullif($5, ''), 'owner')
-		ON CONFLICT (`+s.k.FK+`, kind, ref) DO UPDATE SET linked_by = 'owner', removed_at = NULL,
+		ON CONFLICT (`+s.k.FK+`, kind, ref) DO UPDATE SET linked_by = 'owner', removed_at = NULL, gone_at = NULL,
 			external_id = coalesce(EXCLUDED.external_id, `+s.k.SourceTable+`.external_id),
 			url = coalesce(EXCLUDED.url, `+s.k.SourceTable+`.url)
 		RETURNING `+sourceCols, id, src.Kind, src.Ref, src.ExternalID, src.URL)

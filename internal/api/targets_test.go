@@ -379,6 +379,41 @@ func (e *testEnv) sitePage(dir, ref, firstMes string) {
 	}
 }
 
+func TestEditingACardSettlesItsSourceUpdate(t *testing.T) {
+	e := newEnv(t)
+	_, dir := e.upstream()
+	c := e.followedCard(dir, "vyr", "Begone.")
+	e.call("POST", fmt.Sprintf("/cards/%d/source-check", c.ID), nil, 200, nil)
+	e.call("PUT", fmt.Sprintf("/cards/%d", c.ID), map[string]any{"base_revision_id": c.Revision.ID,
+		"data": map[string]any{"name": "Vyr", "first_mes": "Who wakes me now?"}}, 200, nil)
+	var ch targets.Changes
+	e.call("GET", "/sync/changes?state=update", nil, 200, &ch)
+	if len(ch.Rows) != 0 {
+		t.Fatalf("updates after the edit = %+v", ch.Rows)
+	}
+}
+
+func TestDismissingGoneSourcesRoute(t *testing.T) {
+	e := newEnv(t)
+	e.upstream()
+	var c entityOut
+	e.call("POST", "/cards", map[string]any{"data": map[string]any{"name": "Vyr"}}, 201, &c)
+	if _, err := e.s.Lib.Cards.AddSource(context.Background(), c.ID, library.Source{Kind: "fake", Ref: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	e.call("POST", fmt.Sprintf("/cards/%d/source-check", c.ID), nil, 200, nil)
+	var ch targets.Changes
+	e.call("GET", "/sync/changes", nil, 200, &ch)
+	if len(ch.Gone) != 1 || ch.Gone[0].ID != c.ID {
+		t.Fatalf("gone = %+v", ch.Gone)
+	}
+	e.call("POST", "/sync/gone/dismiss", map[string]any{"before": ch.Gone[0].GoneAt}, 204, nil)
+	e.call("GET", "/sync/changes", nil, 200, &ch)
+	if len(ch.Gone) != 0 {
+		t.Fatalf("gone after dismissing = %+v", ch.Gone)
+	}
+}
+
 func TestSourceCheckRoutes(t *testing.T) {
 	e := newEnv(t)
 	_, dir := e.upstream()

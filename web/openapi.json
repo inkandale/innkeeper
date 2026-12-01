@@ -1187,6 +1187,15 @@
             },
             "type": "object"
           },
+          "gone": {
+            "items": {
+              "$ref": "#/components/schemas/GoneSource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "rows": {
             "items": {
               "$ref": "#/components/schemas/ChangeRow"
@@ -1199,6 +1208,7 @@
         },
         "required": [
           "rows",
+          "gone",
           "counts"
         ],
         "type": "object"
@@ -1798,6 +1808,29 @@
           "library_id",
           "name",
           "tags"
+        ],
+        "type": "object"
+      },
+      "DismissGoneInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/DismissGoneInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "before": {
+            "description": "The newest gone_at the owner saw",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "before"
         ],
         "type": "object"
       },
@@ -2555,6 +2588,39 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "GoneSource": {
+        "additionalProperties": false,
+        "properties": {
+          "gone_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "card",
+              "lorebook"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "gone_at"
+        ],
         "type": "object"
       },
       "Grant": {
@@ -14641,6 +14707,41 @@
           }
         },
         "summary": "List the cards and lorebooks that need the owner",
+        "tags": [
+          "Sync"
+        ]
+      }
+    },
+    "/sync/gone/dismiss": {
+      "post": {
+        "description": "Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.",
+        "operationId": "dismiss-gone-sources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissGoneInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dismiss the notice of sources found gone from their sites",
         "tags": [
           "Sync"
         ]

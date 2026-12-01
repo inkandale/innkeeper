@@ -146,3 +146,28 @@ test("with only site sources, the Changes link still shows", async () => {
   expect(await screen.findByRole("link", { name: "Changes" })).toHaveAttribute("href", "/sync/changes");
   expect(screen.getByRole("link", { name: "0 changes on their sites" })).toBeInTheDocument();
 });
+
+test("names sources gone from their sites and dismisses the notice", async () => {
+  const gone = [
+    { kind: "card", id: 7, name: "Vyr", gone_at: "2026-11-30T10:00:00Z" },
+    { kind: "lorebook", id: 8, name: "Forge lore", gone_at: "2026-11-29T10:00:00Z" },
+  ];
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (req) => {
+    const r = req as Request;
+    if (new URL(r.url).pathname === "/api/sync/changes") return json({ rows: [], counts: {}, gone });
+    if (new URL(r.url).pathname === "/api/sync/gone/dismiss") {
+      posts.push({ path: "/api/sync/gone/dismiss", body: await r.json() });
+      gone.length = 0;
+      return new Response(null, { status: 204 });
+    }
+    return base(req);
+  });
+  renderSync();
+  expect(await screen.findByText(/2 items are gone from their sites/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Vyr" })).toHaveAttribute("href", "/cards/7");
+  expect(screen.getByRole("link", { name: "Forge lore" })).toHaveAttribute("href", "/lorebooks/8");
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(screen.queryByText(/gone from their sites/)).not.toBeInTheDocument());
+  expect(posts).toContainEqual({ path: "/api/sync/gone/dismiss", body: { before: "2026-11-30T10:00:00Z" } });
+});

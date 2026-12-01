@@ -303,6 +303,10 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 			if _, err := ents.Update(ctx, in.ID, base.ID, e); err != nil {
 				return nil, s.fail(err)
 			}
+			// The owner's edit settles any update waiting from the entity's sites.
+			if err := s.Targets.AcknowledgeSourceUpdates(ctx, k, in.ID); err != nil {
+				return nil, s.fail(err)
+			}
 			s.cardChanged(ctx, k, in.ID)
 			return s.entity(ctx, ents, in.ID)
 		})
@@ -378,6 +382,10 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 				e.AvatarBlob = *avatar
 			}
 			if _, err := ents.Update(ctx, in.ID, in.Body.BaseRevisionID, e); err != nil {
+				return nil, s.fail(err)
+			}
+			// The owner's edit settles any update waiting from the entity's sites.
+			if err := s.Targets.AcknowledgeSourceUpdates(ctx, k, in.ID); err != nil {
 				return nil, s.fail(err)
 			}
 			s.cardChanged(ctx, k, in.ID)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -295,7 +296,39 @@ func (s *Service) Changes(ctx context.Context, f ChangesFilter) (Changes, error)
 	slices.SortFunc(orphans, byName)
 	slices.SortFunc(named, byName)
 	out.Rows = append(append(out.Rows, orphans...), named...)
-	return out, nil
+	out.Gone, err = s.goneSources(ctx)
+	return out, err
+}
+
+// goneSources lists the sources of unarchived entries found gone and not dismissed, newest first.
+func (s *Service) goneSources(ctx context.Context) ([]GoneSource, error) {
+	var parts []string
+	for _, k := range library.Kinds {
+		parts = append(parts, `SELECT '`+k.Name+`', e.id, coalesce(r.data->>'name', ''), coalesce(src.url, ''), src.gone_at
+			FROM `+k.SourceTable+` src JOIN `+k.Table+` e ON e.id = src.`+k.FK+` JOIN `+k.RevTable+` r ON r.id = e.head_revision_id
+			WHERE src.gone_at IS NOT NULL AND e.archived_at IS NULL`)
+	}
+	rows, err := s.pool.Query(ctx, strings.Join(parts, " UNION ALL ")+` ORDER BY 5 DESC, 2`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (GoneSource, error) {
+		var g GoneSource
+		err := row.Scan(&g.Kind, &g.ID, &g.Name, &g.URL, &g.GoneAt)
+		return g, err
+	})
+}
+
+// DismissGone clears the notice of the sources found gone at or before before.
+func (s *Service) DismissGone(ctx context.Context, before time.Time) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		for _, k := range library.Kinds {
+			if _, err := tx.Exec(ctx, `UPDATE `+k.SourceTable+` SET gone_at = NULL WHERE gone_at <= $1`, before); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func boolInt(b bool) int64 {

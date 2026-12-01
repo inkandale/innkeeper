@@ -2726,6 +2726,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sync/gone/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the notice of sources found gone from their sites
+         * @description Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.
+         */
+        post: operations["dismiss-gone-sources"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/syncs": {
         parameters: {
             query?: never;
@@ -3211,6 +3231,7 @@ export interface components {
                     [key: string]: number;
                 };
             };
+            gone: components["schemas"]["GoneSource"][] | null;
             rows: components["schemas"]["ChangeRow"][] | null;
         };
         CheckResult: {
@@ -3449,6 +3470,19 @@ export interface components {
              */
             score?: number;
             tags: string[] | null;
+        };
+        DismissGoneInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/DismissGoneInBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: date-time
+             * @description The newest gone_at the owner saw
+             */
+            before: string;
         };
         DismissInBody: {
             /**
@@ -3732,6 +3766,16 @@ export interface components {
              * @enum {string}
              */
             source: "ui" | "mcp";
+        };
+        GoneSource: {
+            /** Format: date-time */
+            gone_at: string;
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "card" | "lorebook";
+            name: string;
+            url?: string;
         };
         Grant: {
             client_name: string;
@@ -10703,6 +10747,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Changes"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dismiss-gone-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissGoneInBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

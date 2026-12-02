@@ -8,6 +8,10 @@ A server has one **owner**. The first four personas are the same owner in
 different situations, not roles with different permissions; most owners are
 two or three of them. The fifth writes plugins and may never run a server.
 
+"Served by" names the feature that meets a story. A story Innkeeper doesn't
+meet yet says **Not yet** and names its Kaneo ticket; replace it with the
+feature when the ticket ships.
+
 | Persona | In one line | Lives in |
 |---|---|---|
 | [Roleplayer](#roleplayer) | Chats in more than one app and wants the same cards everywhere | Sync, Changes |
@@ -32,6 +36,7 @@ technical beyond installing a Docker app.
 | paste a chub.ai link and get the card | adding a card takes one step | `url-import` |
 | hear when a card's author updates it | I get their fixes without checking by hand | Source updates |
 | undo any edit | trying something is safe | Revisions, restore |
+| sync with whichever app I chat in, such as Marinara or Talemate | I'm not limited to SillyTavern and Lumiverse | **Not yet** (INN-94, INN-135) |
 
 ## Collector
 
@@ -46,7 +51,8 @@ Knows the mood they want, not the card's name.
 | sort out junk cheaply before any model sees it | I don't pay to score thousands of bad cards | `card-lint`, enrich order |
 | keep junk out as new cards arrive | the cleanup doesn't go stale | Rules |
 | filter by score, tag, language, and source | I can find the good cards in a big library | Filter sidebar, browse sections |
-| treat `Sci-Fi`, `sci fi`, and `scifi` as one tag | tag filters catch every card | Tag aliases |
+| treat `Sci-Fi`, `sci fi`, and `scifi` as one tag | tag filters catch every card | **Not yet** (INN-130) |
+| get tags suggested for cards that have few or none | tag filters and rules don't miss them | **Not yet** (INN-136) |
 | find cards like one I already enjoy | I find new cards I'll like | Similar, related, semantic search |
 | describe what I want and get a shortlist | I don't have to know the card's name | AI Assistant |
 | delete for good what I'll never use | the database stops growing | Purge, Maintenance |
@@ -65,6 +71,7 @@ final say on every field.
 | get a card scored, with findings | I know what to improve | forge-ai evaluate |
 | keep a rewrite linked to its original | my versions stay grouped | Variants |
 | bring my own API key or a local model | I choose what runs my prompts and what it costs | `ai` plugin |
+| publish a card to chub.ai or Illarin, and update it there when I edit it | sharing a card doesn't mean exporting and uploading by hand | **Not yet** (INN-95, INN-98) |
 
 ## Self-hoster
 
@@ -94,3 +101,4 @@ core.
 | show my own panel in the web UI | my plugin can have a UI beyond settings | `ui` capability |
 | know which core versions my plugin runs on | an update never breaks an older server | Protocol version |
 | test my plugin against a real provider | a contract break shows up in my tests | Contract check |
+| keep a token my service rotates on every use, encrypted like other secrets | I don't store credentials in plain text in my own tables | **Not yet** (INN-137) |

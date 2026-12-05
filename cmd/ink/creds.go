@@ -21,6 +21,26 @@ type creds struct {
 
 const keyringService = "ink"
 
+// keychainWait bounds each keychain call. On macOS one can wait forever on a
+// prompt nobody sees, as over SSH; the creds file serves instead.
+const keychainWait = 10 * time.Second
+
+// errKeychainTimeout is a keychain call that didn't answer within keychainWait.
+var errKeychainTimeout = errors.New("the keychain didn't answer")
+
+// withTimeout runs f, giving up after d. A call that gives up keeps running
+// in the background until it returns or ink exits.
+func withTimeout(d time.Duration, f func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		return errKeychainTimeout
+	}
+}
+
 var errNoCreds = errors.New("no saved login")
 
 // credsFile is where a profile's tokens go when there is no keychain.
@@ -43,7 +63,7 @@ func saveCreds(name string, c creds) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if keyring.Set(keyringService, name, string(b)) == nil {
+	if withTimeout(keychainWait, func() error { return keyring.Set(keyringService, name, string(b)) }) == nil {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
@@ -89,7 +109,11 @@ func loadCreds(name string) (creds, error) {
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		s, kerr := keyring.Get(keyringService, name)
+		var s string
+		kerr := withTimeout(keychainWait, func() (err error) {
+			s, err = keyring.Get(keyringService, name)
+			return err
+		})
 		if errors.Is(kerr, keyring.ErrNotFound) {
 			return c, errNoCreds
 		}
@@ -115,6 +139,6 @@ func deleteCreds(name string) error {
 	}
 	// The keychain may hold an older copy from before a fallback save. Its
 	// errors don't matter: a keychain that can't be reached can't hold the login.
-	_ = keyring.Delete(keyringService, name)
+	_ = withTimeout(keychainWait, func() error { return keyring.Delete(keyringService, name) })
 	return nil
 }

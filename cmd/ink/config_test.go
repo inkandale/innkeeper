@@ -7,9 +7,22 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
+
+func TestKeychainCallGivesUpWhenItHangs(t *testing.T) {
+	hang := make(chan struct{})
+	defer close(hang)
+	err := withTimeout(50*time.Millisecond, func() error { <-hang; return nil })
+	if !errors.Is(err, errKeychainTimeout) {
+		t.Fatalf("hung call: err = %v", err)
+	}
+	if err := withTimeout(time.Second, func() error { return errors.New("no keychain") }); err == nil || err.Error() != "no keychain" {
+		t.Fatalf("failed call: err = %v", err)
+	}
+}
 
 // TestMain keeps tests away from the user's config, keychain, and token.
 func TestMain(m *testing.M) {

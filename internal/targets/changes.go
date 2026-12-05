@@ -197,7 +197,8 @@ func (s *Service) Changes(ctx context.Context, f ChangesFilter) (Changes, error)
 		}
 	}
 
-	st, err := s.pool.Query(ctx, `SELECT coalesce(b.card_id, 0), coalesce(b.lorebook_id, 0), b.instance_id, b.id, b.remote_id, s.status
+	st, err := s.pool.Query(ctx, `SELECT coalesce(b.card_id, 0), coalesce(b.lorebook_id, 0), b.instance_id, b.id, b.remote_id, s.status,
+			b.seen_data
 		FROM binding b JOIN binding_status s ON s.binding_id = b.id
 		LEFT JOIN card c ON c.id = b.card_id LEFT JOIN lorebook l ON l.id = b.lorebook_id
 		WHERE coalesce(c.archived_at, l.archived_at) IS NULL AND b.push
@@ -207,15 +208,28 @@ func (s *Service) Changes(ctx context.Context, f ChangesFilter) (Changes, error)
 	}
 	var card, book, binding int64
 	var status string
-	if _, err := pgx.ForEachRow(st, []any{&card, &book, &inst, &binding, &remote, &status}, func() error {
+	var seenData []byte
+	if _, err := pgx.ForEachRow(st, []any{&card, &book, &inst, &binding, &remote, &status, &seenData}, func() error {
 		isBook, id := book != 0, cmp.Or(card, book)
+		if seen[[3]int64{boolInt(isBook), id, inst}] {
+			return nil
+		}
 		// App edits come from a check, such as Refresh, made since the latest snapshot.
-		if status == "diverged" {
-			status = ChangeBothChanged
+		c := AppChange{InstanceID: inst, State: status, RemoteID: remote, BindingID: binding, Push: true}
+		switch status {
+		case "diverged":
+			c.State = ChangeBothChanged
+		case ChangeRemoteChanged:
+			if seenData != nil {
+				// Only the app changed, so a sync would take its edits; suggest the same.
+				hash, err := cardhash.ContentHash(seenData)
+				if err != nil {
+					return fmt.Errorf("binding %d seen copy: %w", binding, err)
+				}
+				c.AppHash, c.Suggested = hash, &ResolveOption{Action: "bind", CardID: id, Why: "only the app changed"}
+			}
 		}
-		if !seen[[3]int64{boolInt(isBook), id, inst}] {
-			add(isBook, id, AppChange{InstanceID: inst, State: status, RemoteID: remote, BindingID: binding, Push: true})
-		}
+		add(isBook, id, c)
 		return nil
 	}); err != nil {
 		return out, err
@@ -239,7 +253,6 @@ func (s *Service) Changes(ctx context.Context, f ChangesFilter) (Changes, error)
 	}
 	var source int64
 	var state, checkErr string
-	var seenData []byte
 	if _, err := pgx.ForEachRow(fl, []any{&card, &book, &inst, &binding, &remote, &state, &checkErr, &source, &seenData}, func() error {
 		c := AppChange{InstanceID: inst, RemoteID: remote, BindingID: binding, SourceID: source}
 		switch state {

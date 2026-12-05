@@ -167,9 +167,10 @@ func TestChangesListAppEditsFoundSinceTheLastSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	states := map[int64]string{}
+	changes := map[int64]AppChange{}
 	for _, r := range ch.Rows {
 		for _, c := range r.Apps {
-			states[r.CardID] = c.State
+			states[r.CardID], changes[r.CardID] = c.State, c
 		}
 	}
 	if states[e.card] != ChangeRemoteChanged || states[both] != ChangeBothChanged || len(states) != 2 {
@@ -177,6 +178,13 @@ func TestChangesListAppEditsFoundSinceTheLastSync(t *testing.T) {
 	}
 	if ch.Counts[e.inst][ChangeRemoteChanged] != 1 || ch.Counts[e.inst][ChangeBothChanged] != 1 {
 		t.Errorf("counts = %v", ch.Counts)
+	}
+	// Only the app changed, so taking its edits is safe to suggest, as a sync would apply them; an edit on both sides waits for the owner.
+	if c := changes[e.card]; c.Suggested == nil || c.Suggested.Action != "bind" || c.Suggested.CardID != e.card || c.AppHash == "" {
+		t.Errorf("app-only change = %+v, want a suggested bind to card %d with the app's hash", c, e.card)
+	}
+	if c := changes[both]; c.Suggested != nil {
+		t.Errorf("both-changed change suggests %+v", c.Suggested)
 	}
 }
 

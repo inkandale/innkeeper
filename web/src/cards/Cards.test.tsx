@@ -95,7 +95,12 @@ beforeEach(() => {
         if (!body.facets_only) await resultsGate;
         if (emptyResults && !body.facets_only) return json({ hits: [], total: 0 });
         const problems = body.facets_only && body.facets?.find((f: string) => f.endsWith(":problems"))?.slice("enrichment:".length);
-        if (problems) return json({ hits: [], total: 4, facets: { enrichments: { [problems]: [{ value: "markup", cards: 3 }, { value: "oversized", cards: 1 }] } } });
+        const language = body.facets_only && body.facets?.find((f: string) => f.endsWith(":language"))?.slice("enrichment:".length);
+        if (problems || language)
+          return json({ hits: [], total: 4, facets: { enrichments: {
+            ...(problems && { [problems]: [{ value: "markup", cards: 3 }, { value: "oversized", cards: 1 }] }),
+            ...(language && { [language]: [{ value: "English", cards: 4 }] }),
+          } } });
         if (body.facets_only && body.facets?.[0]?.startsWith("states"))
           return json({ hits: [], total: 1, facets: { states: [{ is: "ahead", cards: 1 }] } });
         if (body.facets_only && body.facets?.includes("targets"))
@@ -1194,4 +1199,14 @@ test("clicking a tile previews it below, with its blurb, tags, and contents, and
   expect(await screen.findByRole("region", { name: "Preview of Carrow" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Close preview" }));
   expect(screen.queryByRole("region", { name: /^Preview of/ })).not.toBeInTheDocument();
+});
+
+test("an enrichment section whose keys have no values in the library hides its heading", async () => {
+  const warningsKey = { key: "warnings", label: "Warnings", type: "list", browse: true, section: "warnings", instances: [5] };
+  keys = { scorers: [], instances: [{ id: 5, label: "Lint", scored: true, keys: [problemsKey, warningsKey] }], browse: [problemsKey, warningsKey] };
+  renderCards("/cards");
+  await screen.findByRole("button", { name: /^Markup\s*3/ });
+  const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent ?? "");
+  await waitFor(() => expect(headings()).not.toContain("Content warnings"));
+  expect(headings()).toContain("Problems");
 });

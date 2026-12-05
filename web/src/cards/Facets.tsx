@@ -342,6 +342,12 @@ export function Facets({ kind, q, names, browse = [], onChange }: { kind: Kind; 
           (n, b) => n + q.terms.filter((t) => sectionOf(t) === `value:${keyRef(b.instance, b.key)}` || t === scoreTermOf(q, b.instance, b.key)).length,
           0,
         );
+        // Every key's values counted and none found: the heading would hold nothing to pick.
+        const empty = picked === 0 && open(group) && keys.every((b) => {
+          const ref = keyRef(b.instance, b.key);
+          return isValueKey(b) && open(`value:${ref}`) && valueCounts.get(ref)?.counts?.length === 0;
+        });
+        if (empty) return null;
         return (
           <section key={group} className="facet-section facet-group">
             <h2>

@@ -152,7 +152,7 @@ func (in entityIn) path(suffix string) (string, error) {
 
 type instanceIn struct {
 	Plugin  string            `json:"plugin"`
-	Name    string            `json:"name,omitempty" jsonschema:"Tells it apart from the plugin's other instances; leave empty for a plugin's first"`
+	Name    string            `json:"name,omitempty" jsonschema:"Tells it apart from the plugin's other instances. Left empty, a plugin's first goes without a name and later ones are numbered, such as AI 2"`
 	Config  map[string]any    `json:"config,omitempty"`
 	Secrets map[string]string `json:"secrets,omitempty" jsonschema:"Write-only; never returned"`
 }

@@ -37,7 +37,12 @@ func TestInstanceRoutes(t *testing.T) {
 	if unnamed.Name != nil || unnamed.Label != "Key Vault" {
 		t.Fatalf("unnamed instance = %+v", unnamed)
 	}
-	e.call("POST", "/instances", map[string]any{"plugin": "vault"}, 409, nil)
+	var numbered plugins.InstanceInfo
+	e.call("POST", "/instances", map[string]any{"plugin": "vault"}, 201, &numbered)
+	if numbered.Label != "Key Vault 2" {
+		t.Fatalf("second unnamed instance = %+v, want it named Key Vault 2", numbered)
+	}
+	e.call("DELETE", fmt.Sprintf("/instances/%d", numbered.ID), nil, 204, nil)
 	e.call("DELETE", fmt.Sprintf("/instances/%d", unnamed.ID), nil, 204, nil)
 	e.call("POST", "/instances", map[string]any{"plugin": "missing", "name": "X"}, 400, nil)
 	e.call("POST", "/instances", map[string]any{"plugin": "vault", "name": "Y", "secrets": map[string]string{"password": "x"}}, 400, nil)

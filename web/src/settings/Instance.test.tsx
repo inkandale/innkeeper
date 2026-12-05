@@ -183,12 +183,12 @@ test("a singleton's form has no Name", async () => {
   expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
 });
 
-test("a second instance needs a name when the first has none", async () => {
+test("a second instance may go unnamed, and says it's numbered", async () => {
   instances = [{ ...broken, id: 1, name: undefined, label: "sillytavern" }];
   renderAt("/settings/plugins/sillytavern/new");
   const name = await screen.findByLabelText("Name");
-  await vi.waitFor(() => expect(name).toBeRequired());
-  expect(screen.getByText("Another sillytavern instance has no name, so this one needs one.")).toBeInTheDocument();
+  expect(await screen.findByText("Left blank, it's numbered: sillytavern 2, sillytavern 3, and so on.")).toBeInTheDocument();
+  expect(name).not.toBeRequired();
 });
 
 test("a plugin's first instance may go unnamed", async () => {

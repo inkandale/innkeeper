@@ -611,6 +611,30 @@ func TestCreateInstanceRejectsSecondSingleton(t *testing.T) {
 	}
 }
 
+func TestCreateInstanceNumbersASecondUnnamedInstance(t *testing.T) {
+	ctx := context.Background()
+	reg, _ := newRegistry(t)
+	if _, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake", Name: new("fake 2")}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := reg.ListInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, i := range list {
+		labels = append(labels, i.Label)
+	}
+	if want := []string{"fake 2", "fake", "fake 3", "fake 4"}; !slices.Equal(labels, want) {
+		t.Fatalf("labels = %v, want %v", labels, want)
+	}
+}
+
 func TestInstanceNamesAreUniqueWithinAPlugin(t *testing.T) {
 	ctx := context.Background()
 	reg, _ := newRegistry(t)
@@ -621,9 +645,6 @@ func TestInstanceNamesAreUniqueWithinAPlugin(t *testing.T) {
 
 	if err := create("fake", nil); err != nil {
 		t.Fatal(err)
-	}
-	if err := create("fake", nil); !errors.Is(err, ErrNeedsName) {
-		t.Fatalf("second unnamed instance: err = %v, want ErrNeedsName", err)
 	}
 	if err := create("fake", new("Home")); err != nil {
 		t.Fatal(err)

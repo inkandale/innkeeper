@@ -400,6 +400,36 @@ func writeErr(err error) error {
 
 // lockPlugin holds a lock on plugin's instances until tx ends, so a check
 // for an existing instance stays true until the insert.
+// numberedName names a plugin's second unnamed instance "<title> 2", its
+// third "<title> 3", and so on. It returns nil while no instance is unnamed.
+func numberedName(ctx context.Context, tx pgx.Tx, plugin, title string) (*string, error) {
+	rows, err := tx.Query(ctx, `SELECT name FROM plugin_instance WHERE plugin = $1`, plugin)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return nil, err
+	}
+	taken := map[string]bool{}
+	unnamed := false
+	for _, name := range names {
+		if name == nil {
+			unnamed = true
+		} else {
+			taken[*name] = true
+		}
+	}
+	if !unnamed {
+		return nil, nil
+	}
+	for i := 2; ; i++ {
+		if name := fmt.Sprintf("%s %d", title, i); !taken[name] {
+			return &name, nil
+		}
+	}
+}
+
 func lockPlugin(ctx context.Context, tx pgx.Tx, plugin string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('plugin_instance:' || $1))`, plugin)
 	return err
@@ -453,6 +483,10 @@ func (r *Registry) CreateInstance(ctx context.Context, n NewInstance) (int64, er
 		}
 		if exists {
 			return 0, fmt.Errorf("%w: %s", ErrSingleton, n.Plugin)
+		}
+	} else if n.Name == nil {
+		if n.Name, err = numberedName(ctx, tx, n.Plugin, m.DisplayName()); err != nil {
+			return 0, err
 		}
 	}
 	var id int64

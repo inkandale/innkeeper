@@ -80,7 +80,7 @@ type checkOut struct{ Body checkResult }
 type createInstanceIn struct {
 	Body struct {
 		Plugin       string            `json:"plugin"`
-		Name         *string           `json:"name,omitempty" minLength:"1" doc:"Tells it apart from the plugin's other instances. A plugin may have one instance without a name; a singleton's is always without one."`
+		Name         *string           `json:"name,omitempty" minLength:"1" doc:"Tells it apart from the plugin's other instances. Omitted, the plugin's first instance goes without a name and later ones are numbered, such as AI 2. A singleton's is always without one."`
 		Config       map[string]any    `json:"config,omitempty"`
 		Secrets      map[string]string `json:"secrets,omitempty" doc:"Write-only. Responses list only the names that are set."`
 		OwnerSubject *string           `json:"owner_subject,omitempty" doc:"For a login provider: the subject that logs in as the owner."`

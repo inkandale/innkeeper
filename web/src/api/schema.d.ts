@@ -3380,7 +3380,7 @@ export interface components {
             };
             /** @description Permissions to give the instance, from its plugin's permissions. */
             grants?: string[] | null;
-            /** @description Tells it apart from the plugin's other instances. A plugin may have one instance without a name; a singleton's is always without one. */
+            /** @description Tells it apart from the plugin's other instances. Omitted, the plugin's first instance goes without a name and later ones are numbered, such as AI 2. A singleton's is always without one. */
             name?: string;
             /** @description For a login provider: the subject that logs in as the owner. */
             owner_subject?: string;

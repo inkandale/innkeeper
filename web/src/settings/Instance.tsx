@@ -306,13 +306,12 @@ export function InstanceForm({
             <input
               className="input"
               name="name"
-              required={needsName}
               placeholder={needsName ? undefined : plugin.name}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          {needsName && <p className="muted">Another {plugin.title} instance has no name, so this one needs one.</p>}
+          {needsName && <p className="muted">Left blank, it's numbered: {plugin.title} 2, {plugin.title} 3, and so on.</p>}
         </div>
       )}
       <FormContext.Provider value={helpers}>

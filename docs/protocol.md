@@ -189,6 +189,11 @@ other properties, the secrets, and the [`settings`](#settings) buttons go on
 
 Anything else, or a saved value of the wrong type, is edited as raw JSON.
 
+A `oneOf` choice can carry `"x-offers" = "<method>"`: the service an instance
+offers once that choice is set, such as `ai.embed` on the AI plugin's
+embeddings choice. When a plugin's instance picker has nothing to pick, the
+setup wizard creates the connection with that choice already set.
+
 `x-when` on a property shows it only while each named sibling, or that
 sibling's default, has one of the listed values. It hides the field and
 nothing else, so require the field with `if` and `then` as well:

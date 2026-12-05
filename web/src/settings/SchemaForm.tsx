@@ -6,8 +6,8 @@ export type Schema = {
   title?: string;
   description?: string;
   enum?: unknown[];
-  /** Choices with labels: each a const with a title. */
-  oneOf?: { const?: unknown; title?: string }[];
+  /** Choices with labels: each a const with a title, and the service an instance offers once it has that choice. */
+  oneOf?: { const?: unknown; title?: string; "x-offers"?: string }[];
   default?: unknown;
   /** Any media type marks a string as long text, edited in a multi-line box. */
   contentMediaType?: string;

@@ -223,10 +223,26 @@ function ProviderStep({
           {made.label} doesn't offer that yet. Change what it provides, then save again.
         </p>
       )}
-      <InstanceForm key={made?.id} plugin={provider} instance={made} onSaved={setMade} cancelTo={null} />
+      <InstanceForm
+        key={made?.id}
+        plugin={provider}
+        instance={made}
+        preset={offering(provider.config as Schema | undefined, field["x-offers"])}
+        onSaved={setMade}
+        cancelTo={null}
+      />
       <Link className="button" to={skip}>
         Skip this plugin
       </Link>
     </div>
   );
+}
+
+/** offering is the config that makes a new instance offer service: the choice its schema marks with that x-offers. */
+export function offering(schema: Schema | undefined, service: string | undefined): Record<string, unknown> | undefined {
+  for (const [key, prop] of Object.entries(schema?.properties ?? {})) {
+    const choice = (prop.items ?? prop).oneOf?.find((o) => o["x-offers"] === service);
+    if (choice) return { [key]: prop.type === "array" ? [choice.const] : choice.const };
+  }
+  return undefined;
 }

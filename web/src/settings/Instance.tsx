@@ -94,11 +94,14 @@ function services(schema: Schema | undefined): string[] {
 export function InstanceForm({
   plugin,
   instance,
+  preset,
   onSaved,
   cancelTo = "/settings/plugins",
 }: {
   plugin: Plugin;
   instance?: InstanceInfo;
+  /** A new instance's starting config. */
+  preset?: Record<string, unknown>;
   /** Runs after a save in place of staying on, or opening, the instance's page, and says how it went itself. */
   onSaved?: (saved: InstanceInfo) => void;
   /** Where Cancel goes; null leaves Cancel out. */
@@ -107,9 +110,9 @@ export function InstanceForm({
   const qc = useQueryClient();
   const navigate = useNavigate();
   const caps = plugin.capabilities ?? [];
-  const [config, setConfig] = useState<unknown>(instance?.config ?? {});
+  const [config, setConfig] = useState<unknown>(instance?.config ?? preset ?? {});
   // What the form started from; a refetch mustn't make an untouched config look changed.
-  const [initial, setInitial] = useState(() => canon(instance?.config ?? {}));
+  const [initial, setInitial] = useState(() => canon(instance?.config ?? preset ?? {}));
   // Only typed secrets (a string) and removed ones (null) are sent.
   const [secrets, setSecrets] = useState<Record<string, string | null>>({});
   const stored = {

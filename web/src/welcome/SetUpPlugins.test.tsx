@@ -22,7 +22,28 @@ const st = plugin("sillytavern", ["push", "pull"], {
 const cardImport = plugin("card-import", ["import"], { type: "object", properties: { folder: { type: "string", title: "Folder" } } });
 const bare = plugin("hello", ["push"]);
 
-const ai = { ...plugin("ai", ["ai"], { type: "object", properties: { model: { type: "string", title: "Model" } } }), category: "AI", multiple_instances: true };
+const ai = {
+  ...plugin("ai", ["ai"], {
+    type: "object",
+    properties: {
+      model: { type: "string", title: "Model" },
+      kinds: {
+        type: "array",
+        title: "Provides",
+        default: ["chat"],
+        items: {
+          type: "string",
+          oneOf: [
+            { const: "chat", title: "Writing", "x-offers": "ai.chat" },
+            { const: "embed", title: "Search by meaning", "x-offers": "ai.embed" },
+          ],
+        },
+      },
+    },
+  }),
+  category: "AI",
+  multiple_instances: true,
+};
 const embed = {
   ...plugin("card-embed", ["enrich"], {
     type: "object",
@@ -203,12 +224,13 @@ test("a plugin whose required connection nothing offers sets one up first, then 
   expect(await screen.findByText(/that card-embed needs/)).toHaveTextContent("Set up the Embedding connection that card-embed needs: Turns text into vectors.");
   expect(screen.getByRole("link", { name: "Skip this plugin" })).toHaveAttribute("href", "/welcome/done");
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText("Name"), "embeddings");
+  expect(screen.getByLabelText("Search by meaning")).toBeChecked();
+  expect(screen.getByLabelText("Writing")).not.toBeChecked();
   await user.type(screen.getByLabelText("Model"), "nomic-embed");
   embedders = [{ id: 9, plugin: "ai", label: "embeddings", config: {}, secrets: [] }];
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByLabelText(/Embedding connection/)).toBeInTheDocument();
-  expect(sent.find((s) => s.method === "POST")?.body).toMatchObject({ plugin: "ai", config: { model: "nomic-embed" } });
+  expect(sent.find((s) => s.method === "POST")?.body).toMatchObject({ plugin: "ai", config: { model: "nomic-embed", kinds: ["embed"] } });
 });
 
 test("saving a plugin that reads no app moves on to the next step", async () => {

@@ -109,7 +109,7 @@ test("with nothing left to review, shows a summary instead of the table", async 
     totals: { new: 2, exact: 1, bound: 1, auto_imported: 2, auto_bound: 1 },
   });
   renderQueue();
-  expect(await screen.findByText("Nothing to review. 2 imported, 1 bound")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing to review. 2 imported (Ann, Bo), 1 bound (Cy)")).toBeInTheDocument();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Filter by status" })).not.toBeInTheDocument();
 });

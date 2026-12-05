@@ -63,16 +63,24 @@ export function snapshotOf(job: { status: string; progress: unknown } | undefine
   return p && typeof p === "object" && "params" in p ? (p as Snapshot) : undefined;
 }
 
-/** syncSummary is what a sync did by itself, such as "2 imported, 1 bound", or "" when it did nothing. */
-export const syncSummary = (s: Snapshot) =>
-  [
-    [s.totals?.auto_imported, "imported"],
-    [s.totals?.auto_bound, "bound"],
-    [s.totals?.auto_pulled, "brought in from the app"],
-  ]
-    .filter(([n]) => n)
-    .map(([n, w]) => `${n} ${w}`)
+/** syncSummary is what a sync did by itself, such as "2 imported (Ann, Bo), 1 bound (Cy)", or "" when it did nothing. */
+export function syncSummary(s: Snapshot): string {
+  const items = rows(s).flatMap((r) => [r.item, ...(r.item.lorebooks ?? [])]);
+  return (
+    [
+      ["auto_imported", "imported"],
+      ["auto_bound", "bound"],
+      ["auto_pulled", "brought in from the app"],
+    ] as const
+  )
+    .filter(([k]) => s.totals?.[k])
+    .map(([k, w]) => {
+      const names = items.filter((i) => i[k]).map((i) => i.name || i.remote_id);
+      // A long list would bury the counts; the sync's page lists every item.
+      return `${s.totals?.[k]} ${w}` + (names.length && names.length <= 5 ? ` (${names.join(", ")})` : "");
+    })
     .join(", ");
+}
 
 /** findItem is the snapshot's app item of kind with remoteId; a world book may be nested under a character. */
 export function findItem(s: Snapshot, kind: Kind, remoteId: string): Item | undefined {

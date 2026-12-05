@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime/debug"
 
 	"github.com/inkandale/innkeeper/internal/contract"
 )
@@ -17,12 +18,24 @@ const usage = `usage:
   innkeeper migrate
   innkeeper worker
   innkeeper api
+  innkeeper serve
   innkeeper openapi
   innkeeper token create <name> [read|write|destructive] | list | revoke <id> | revoke-grant <id>
   innkeeper backup <dir> [assets|config]
   innkeeper restore [--replace] <archive-or-backup-dir>...
 
-The API commands moved to the ink client; see README.md.`
+The API commands moved to the ink client; see docs/cli.md.`
+
+// version is set at build with -ldflags "-X main.version=...".
+var version = "dev"
+
+// buildVersion is the version set at build, or the module version for go install.
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && version == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -45,6 +58,8 @@ func run(args []string) error {
 		return worker()
 	case cmd == "api" && len(rest) == 0:
 		return apiServer()
+	case cmd == "serve" && len(rest) == 0:
+		return serve()
 	case cmd == "openapi" && len(rest) == 0:
 		return openapi()
 	case cmd == "token":
@@ -59,15 +74,17 @@ func run(args []string) error {
 
 func pluginCheck(dir string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	contract.DatabaseURL = os.Getenv("INNKEEPER_PLUGIN_DATABASE_URL")
-	contract.Provider = os.Getenv("INNKEEPER_PROVIDER_PLUGIN")
-	contract.ProviderConfig = os.Getenv("INNKEEPER_PROVIDER_CONFIG")
+	opts := contract.Options{
+		DatabaseURL:    os.Getenv("INNKEEPER_PLUGIN_DATABASE_URL"),
+		Provider:       os.Getenv("INNKEEPER_PROVIDER_PLUGIN"),
+		ProviderConfig: os.Getenv("INNKEEPER_PROVIDER_CONFIG"),
+	}
 	if s := os.Getenv("INNKEEPER_PLUGIN_CONFIG"); s != "" {
-		if err := json.Unmarshal([]byte(s), &contract.Config); err != nil {
+		if err := json.Unmarshal([]byte(s), &opts.Config); err != nil {
 			return fmt.Errorf("INNKEEPER_PLUGIN_CONFIG: %w", err)
 		}
 	}
-	results, err := contract.Check(context.Background(), dir, log)
+	results, err := contract.Check(context.Background(), dir, opts, log)
 	if err != nil {
 		return err
 	}
@@ -87,7 +104,7 @@ func pluginCheck(dir string) error {
 }
 
 func migrate() error {
-	pool, err := openDB(context.Background(), 0)
+	pool, err := openDB(context.Background(), slog.Default(), 0)
 	if err != nil {
 		return err
 	}

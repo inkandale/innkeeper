@@ -56,5 +56,9 @@ func New(t *testing.T) *pgxpool.Pool {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	// Tests need card vectors; the test image has pgvector.
+	if err := db.EnableVectors(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	return pool
 }

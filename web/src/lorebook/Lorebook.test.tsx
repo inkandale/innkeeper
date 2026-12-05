@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { Toasts } from "../shell/Toasts";
@@ -14,7 +14,7 @@ const anvil = { keys: ["anvil"], content: "Heavy iron.\nRings when struck.", ena
 const bellows = { keys: ["bellows"], content: "Pumps air.", enabled: true, insertion_order: 100, extensions: { depth: 4 } };
 const data = { name: "Forge", description: "Smithing lore.", entries: [anvil, bellows] };
 const entity = {
-  id: 3, slug: "forge", provenance: "api", created_at: now, cards: [7],
+  id: 3, slug: "forge", provenance: "api", created_at: now, cards: [7], library_id: 2,
   revision: { id: 21, content_hash: "x", message: "", source: "ui", created_at: now, data },
 };
 
@@ -74,6 +74,7 @@ beforeEach(() => {
         head = { ...head, revision: { ...head.revision, id: head.revision.id + 1, data: body.data } };
         return json(head);
       }
+      if (path === "/api/libraries") return json([{ id: 1, name: "Main", cards: 0, lorebooks: 0, created_at: now }, { id: 2, name: "Chub archive", cards: 0, lorebooks: 1, created_at: now }]);
       if (path === "/api/lorebooks/3") return json(head);
       if (path === "/api/lorebooks/3/revisions") return json([head.revision]);
       if (path === "/api/cards/search") return json({ total: 1, hits: [{ id: 7, slug: "brakka", revision_id: 1, fields: { name: "Brakka" } }] });
@@ -122,10 +123,19 @@ test("editing an entry marks it and saves every entry", async () => {
   expect(puts[0]?.body.data.name).toBe("Forge");
 });
 
+test("⌘S saves the lorebook from its bar", async () => {
+  renderAt("/lorebooks/3");
+  await userEvent.type(await screen.findByLabelText("Name"), " Lore");
+  expect(screen.getByText("1 unsaved field")).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: "s", metaKey: true });
+  await waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]?.body.data.name).toBe("Forge Lore");
+});
+
 test("keys, flags, depth, add, move, and delete", async () => {
   renderAt("/lorebooks/3");
   await userEvent.type(await screen.findByLabelText("Add to Entry 1 keys"), "forge{Enter}");
-  await userEvent.click(screen.getByLabelText("Entry 2 constant"));
+  await userEvent.click(screen.getByLabelText("Entry 2 Always on"));
   await userEvent.clear(screen.getByLabelText("Entry 2 depth"));
   await userEvent.type(screen.getByLabelText("Entry 2 depth"), "2");
   await userEvent.click(screen.getByRole("button", { name: "Move entry 2 up" }));
@@ -140,9 +150,30 @@ test("keys, flags, depth, add, move, and delete", async () => {
   ]);
 });
 
+test("entry flags have readable labels with hints, and rows show a drag handle", async () => {
+  renderAt("/lorebooks/3");
+  expect(await screen.findByLabelText("Entry 1 Always on")).toHaveAccessibleDescription("Inserted even without a key match");
+  expect(screen.getByLabelText("Entry 1 Needs a secondary key")).toHaveAccessibleDescription("A key from each key list must match");
+  expect(screen.getByLabelText("Entry 1 Enabled")).toBeChecked();
+  expect(screen.getAllByTitle("Drag to reorder")).toHaveLength(2);
+});
+
+test("the Metadata tab names the lorebook's library", async () => {
+  renderAt("/lorebooks/3");
+  await userEvent.click(await screen.findByRole("tab", { name: "Metadata" }));
+  expect(await screen.findByText("Chub archive")).toBeInTheDocument();
+});
+
+test("the Metadata tab shows the core facts and no enrichments", async () => {
+  renderAt("/lorebooks/3");
+  await userEvent.setup().click(await screen.findByRole("tab", { name: "Metadata" }));
+  expect(await screen.findByRole("heading", { name: "Details" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Enrichments" })).not.toBeInTheDocument();
+});
+
 test("the panel links to history", async () => {
   renderAt("/lorebooks/3");
-  expect(await screen.findByRole("link", { name: "All history" })).toHaveAttribute("href", "/lorebooks/3/history");
+  expect(await screen.findByRole("link", { name: /revision/ })).toHaveAttribute("href", "/lorebooks/3/history");
 });
 
 test("saving keeps entries that aren't objects, and a cleared depth removes the key", async () => {
@@ -196,15 +227,15 @@ test("a whole-lorebook run locks the name, the description, and the entries", as
 test("Reforge runs the lorebook's instruction action on the lorebook", async () => {
   actions = forgeActions;
   renderAt("/lorebooks/3");
-  await screen.findByRole("button", { name: /Reforge/ });
+  await screen.findByRole("button", { name: /^Reforge ⌘K/ });
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Forge actions for Description" }));
   expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Tighten"]);
   await user.keyboard("{Escape}");
   await user.keyboard("{Control>}k{/Control}");
   const box = await screen.findByRole("combobox", { name: "Instruction" });
-  expect(box).toHaveAttribute("placeholder", expect.stringContaining("Reforge this lorebook"));
-  expect(screen.queryByText("Or change the whole lorebook")).not.toBeInTheDocument();
+  expect(box).toHaveAttribute("placeholder", expect.stringContaining("Describe a change to this lorebook"));
+  expect(screen.queryByText("Quick actions")).not.toBeInTheDocument();
   await user.type(box, "Add a hammer @skills/noir please");
   await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "Run" }));
@@ -218,7 +249,7 @@ test("Reforge runs the lorebook's instruction action on the lorebook", async () 
   });
 });
 
-test("Review offers each changed entry, and Apply merges only the taken ones", async () => {
+test("Review offers each changed entry, and one click saves only the taken ones", async () => {
   actions = forgeActions;
   const proposal = { ...data, entries: [{ ...anvil, content: "Heavier iron." }, { keys: ["hammer"], content: "Rings." }] };
   jobs = [job({ id: 6, status: "succeeded", payload: { action: "lore" }, progress: { result: { proposal, warnings: [] } } })];
@@ -229,8 +260,7 @@ test("Review offers each changed entry, and Apply merges only the taken ones", a
   expect(screen.getByText("added")).toBeInTheDocument();
   const user = userEvent.setup();
   await user.click(within(screen.getByRole("radiogroup", { name: "Choice for Entry 2 · bellows (removed)" })).getByRole("radio", { name: "Keep mine" }));
-  await user.click(screen.getByRole("button", { name: "Apply 2 of 3 changes to draft" }));
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save 2 of 3 changes" }));
   await waitFor(() => expect(puts).toHaveLength(1));
   expect(puts[0]?.body.data.entries).toEqual([{ ...anvil, content: "Heavier iron." }, bellows, { keys: ["hammer"], content: "Rings." }]);
 });
@@ -240,8 +270,10 @@ test("a plugin with only card actions shows no Forge on the lorebook page", asyn
   renderAt("/lorebooks/3");
   await screen.findByLabelText("Entry 1 content");
   await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining("/api/actions") })));
-  expect(screen.queryByRole("button", { name: /Reforge/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Reforge ⌘K/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Fields" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: /^Review/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Report" })).not.toBeInTheDocument();
 });
 
 test("a proposal that only reorders entries opens no Review", async () => {

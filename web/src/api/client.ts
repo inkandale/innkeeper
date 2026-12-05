@@ -34,13 +34,24 @@ const toLogin: Middleware = {
   },
 };
 
+// fetch rejects with a bare TypeError ("Failed to fetch") when the server is
+// down; say what that means instead.
+const unreachable: Middleware = {
+  onError({ error }) {
+    if (error instanceof TypeError) return new Error("Can't reach the server. Check that it's running, then try again.");
+  },
+};
+
+/** firstLoginDocs explains how to set up the first login provider. */
+export const firstLoginDocs = "https://github.com/inkandale/innkeeper/blob/main/docs/running.md#first-login";
+
 // fetch is looked up per call, not bound once, so tests can stub it. The
 // base URL is absolute because Request rejects relative URLs outside a browser.
 export const api = createClient<paths>({
   baseUrl: new URL("/api", window.location.origin).href,
   fetch: (req) => globalThis.fetch(req),
 });
-api.use(toLogin);
+api.use(toLogin, unreachable);
 
 /** ApiError carries the API's problem detail. */
 export class ApiError extends Error {

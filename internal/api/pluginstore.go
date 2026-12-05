@@ -8,8 +8,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/inkandale/innkeeper/internal/importer"
+	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/tier"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 type pluginSourcesOut struct{ Body []plugins.PluginSource }
@@ -32,12 +35,22 @@ type installIn struct {
 	}
 }
 
-// catalogPluginOut is a plugin a source offers: its newest version's details,
-// and every version it lists.
+// catalogPluginOut is a plugin a source offers: the details of the newest
+// version this Innkeeper runs, and every version it lists.
 type catalogPluginOut struct {
 	plugins.Entry
 	// Versions is newest first.
 	Versions []string `json:"versions"`
+	// Notes maps a version to what changed in it, for versions that have notes.
+	Notes map[string]string `json:"notes,omitempty"`
+	Needs []string          `json:"needs,omitempty" doc:"Capabilities the plugin needs another plugin to offer, such as ai"`
+	Newer *newerVersionOut  `json:"newer,omitempty" doc:"The newest version, when this Innkeeper can't run it"`
+}
+
+// newerVersionOut is a plugin version that needs a newer Innkeeper.
+type newerVersionOut struct {
+	Version         string `json:"version"`
+	ProtocolVersion string `json:"protocol_version" doc:"The protocol_version it declares, such as 1.2"`
 }
 
 type catalogSourceOut struct {
@@ -66,7 +79,7 @@ func (s *Server) pluginStoreRoutes(api huma.API) {
 			return &pluginSourcesOut{Body: orEmpty(list)}, nil
 		})
 
-	huma.Register(api, huma.Operation{Metadata: destructive, OperationID: "add-plugin-source", Method: http.MethodPost,
+	huma.Register(api, huma.Operation{Metadata: ownerOnly(), OperationID: "add-plugin-source", Method: http.MethodPost,
 		Path: "/plugin-sources", Summary: "Add a plugin source", Tags: tags, DefaultStatus: http.StatusCreated,
 		Description: "A source is the https:// or file:// URL of an index.toml. Its plugins run as code inside " +
 			"Innkeeper with their own database role, so add only sources you trust."},
@@ -101,44 +114,93 @@ func (s *Server) pluginStoreRoutes(api huma.API) {
 			return out, nil
 		})
 
-	huma.Register(api, huma.Operation{Metadata: destructive, OperationID: "install-plugin", Method: http.MethodPost,
+	huma.Register(api, huma.Operation{Metadata: ownerOnly(), OperationID: "install-plugin", Method: http.MethodPost,
 		Path: "/plugins/{name}/install", Summary: "Install or update a plugin", Tags: tags, DefaultStatus: http.StatusNoContent,
 		Description: "Installs a version from a source and makes it current. Running jobs finish on the old version. " +
-			"Installing the previous version rolls back without a download."},
+			"Installing the previous version rolls back without a download. " +
+			"A plugin that allows one instance and needs no setup gets its instance."},
 		func(ctx context.Context, in *installIn) (*struct{}, error) {
-			return nil, s.fail(s.Registry.Install(ctx, in.Body.Source, in.Name, in.Body.Version))
+			if err := s.Registry.Install(ctx, in.Body.Source, in.Name, in.Body.Version); err != nil {
+				return nil, s.fail(err)
+			}
+			created, err := s.Registry.EnsureSingletons(ctx)
+			if err != nil {
+				// The install succeeded; the next startup retries the instances.
+				s.Log.Error("create singleton instances after install", "plugin", in.Name, "err", err)
+			}
+			importer.EnqueueDetectForSites(ctx, s.Queue, s.Registry, s.Log, created...)
+			return nil, nil
 		})
 
-	huma.Register(api, huma.Operation{Metadata: destructive, OperationID: "uninstall-plugin", Method: http.MethodDelete,
+	huma.Register(api, huma.Operation{Metadata: ownerOnly(), OperationID: "uninstall-plugin", Method: http.MethodDelete,
 		Path: "/plugins/{name}", Summary: "Uninstall a plugin", Tags: tags, DefaultStatus: http.StatusNoContent,
 		Description: "Removes the plugin's code. Its instances and data stay, and come back if it's installed again."},
 		func(ctx context.Context, in *pluginNameIn) (*struct{}, error) {
 			return nil, s.fail(s.Registry.Uninstall(ctx, in.Name))
 		})
 
-	huma.Register(api, huma.Operation{Metadata: destructive, OperationID: "remove-plugin-data", Method: http.MethodDelete,
+	huma.Register(api, huma.Operation{Metadata: ownerOnly(), OperationID: "remove-plugin-data", Method: http.MethodDelete,
 		Path: "/plugins/{name}/data", Summary: "Remove an uninstalled plugin's data", Tags: tags, DefaultStatus: http.StatusNoContent,
-		Description: "Deletes the plugin's instances, database schema, and role. This can't be undone."},
+		Description: "Deletes the plugin's instances, database schema, and role, and the saved searches it shipped with their rules, " +
+			"which give back what they did. This can't be undone."},
 		func(ctx context.Context, in *pluginNameIn) (*struct{}, error) {
-			return nil, s.fail(s.Registry.RemoveData(ctx, in.Name))
+			// Read first: the instances' saved searches, and their rules, go with them.
+			insts, err := s.Registry.ListInstances(ctx)
+			if err != nil {
+				return nil, s.fail(err)
+			}
+			var rules []library.Rule
+			for _, inst := range insts {
+				if inst.Plugin != in.Name {
+					continue
+				}
+				some, err := s.Lib.RulesOfInstance(ctx, inst.ID)
+				if err != nil {
+					return nil, s.fail(err)
+				}
+				rules = append(rules, some...)
+			}
+			return nil, s.fail(s.dropRules(ctx, rules, func() error { return s.Registry.RemoveData(ctx, in.Name) }))
 		})
 }
 
-// catalog groups a source's entries by plugin, newest version first.
+// catalog groups a source's entries by plugin, newest version first. Each
+// plugin offers its newest version this Innkeeper runs; a plugin with none
+// is left out.
 func catalog(entries []plugins.Entry) []catalogPluginOut {
 	byName := map[string]*catalogPluginOut{}
 	for _, e := range entries {
 		p, ok := byName[e.Name]
 		if !ok {
-			p = &catalogPluginOut{Entry: e}
+			p = &catalogPluginOut{}
 			byName[e.Name] = p
-		} else if plugins.Newer(e.Version, p.Version) {
+		}
+		switch {
+		case e.CheckProtocol() != nil:
+			if p.Newer == nil || plugins.Newer(e.Version, p.Newer.Version) {
+				p.Newer = &newerVersionOut{Version: e.Version, ProtocolVersion: e.ProtocolVersion}
+			}
+		case p.Name == "" || plugins.Newer(e.Version, p.Version):
 			p.Entry = e
 		}
 		p.Versions = append(p.Versions, e.Version)
+		if e.Notes != "" {
+			if p.Notes == nil {
+				p.Notes = map[string]string{}
+			}
+			p.Notes[e.Version] = e.Notes
+		}
 	}
 	out := []catalogPluginOut{}
 	for _, p := range byName {
+		// No runnable entry set p.Entry.
+		if p.Name == "" {
+			continue
+		}
+		if p.Newer != nil && !plugins.Newer(p.Newer.Version, p.Version) {
+			p.Newer = nil
+		}
+		p.Needs = protocol.Needs(p.Uses)
 		slices.SortFunc(p.Versions, func(a, b string) int {
 			if plugins.Newer(a, b) {
 				return -1

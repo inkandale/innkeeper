@@ -1,22 +1,38 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
-import { api, must, route } from "../api/client";
-import { instancesQuery, collectionsQuery, enrichmentKeysQuery, pluginsQuery } from "../api/queries";
+import { savedSearchQuery, searchQuery, settingsQuery } from "../api/queries";
 import { text } from "../card/draft";
-import { apps } from "../sync/Logo";
-import { stateLabel } from "../sync/sync";
 import { Facets } from "./Facets";
+import { TermChips, useFilterInputs } from "./filters";
 import { ImportForm, importers } from "./ImportForm";
 import { pageLinks } from "./pages";
-import { defaultSort, parseQuery, parseScore, withoutScores, sizes, toggleTerm, toParams, toLorebookSearch, toSearch, type CardQuery, type Sort, type Term } from "./query";
+import { defaultSort, keyRef, parseQuery, withoutUnnamed, sizes, toParams, toLorebookSearch, toSearch, type CardQuery, type Sort } from "./query";
 import { emptySelection, pick, target, type Selection } from "./selection";
 import { useJobEvents } from "../settings/jobUtil";
+import { Icon } from "../shell/Icon";
+import { useLibrary, withLibrary } from "../shell/library";
+import { Loading } from "../shell/Loading";
+import { SaveSearch } from "./SaveSearch";
 import { SelectionBar } from "./SelectionBar";
-import { LorebookRow, Row, Tile, type Names } from "./Tile";
+import { Preview } from "./Preview";
+import { LorebookRow, Row, Tile, medals } from "./Tile";
+import type { components } from "../api/schema";
 import "./Cards.css";
 
 const sortLabels: Record<string, string> = { relevance: "Best match", updated: "Updated", name: "Name", created: "Created" };
+
+type Enricher = components["schemas"]["EnrichmentInstance"];
+
+/** linkedSortLabel names an enrichment sort the menu doesn't list, from a link: the key's label and its instance's. */
+function linkedSortLabel(sort: string, enrichers: Enricher[]): string {
+  const ref = sort.slice("enrichment:".length);
+  const at = ref.indexOf(":");
+  const key = ref.slice(at + 1);
+  const e = at > 0 ? enrichers.find((x) => String(x.id) === ref.slice(0, at)) : undefined;
+  const k = e?.keys?.find((x) => x.key === key);
+  return e && k ? `${k.label} · ${e.label}` : key;
+}
 
 const ungroupedKey = "innkeeper.library.ungrouped";
 
@@ -37,39 +53,40 @@ function saveUngrouped(v: boolean) {
   }
 }
 
-function scoreLabel(value: string): string {
-  const s = parseScore(value)!;
-  if (s.none) return `${s.key} not evaluated`;
-  return `${s.key} ${s.gte ?? "…"}–${s.lte ?? "…"}`;
-}
-
-function termLabel(t: Term, names: Names): string {
-  const value =
-    t.kind === "score" ? scoreLabel(t.value)
-    : t.kind === "collection" ? (names.collections.get(Number(t.value)) ?? "#" + t.value)
-    : t.kind === "target" ? (names.instances.get(Number(t.value)) ?? "#" + t.value)
-    : t.kind === "state" ? stateLabel(t.value)
-    : t.value;
-  return `${t.not ? "not " : ""}${t.kind}: ${value}`;
+/** cleared is q with its search text and every filter dropped, keeping the view, size, and a chosen sort. */
+function cleared(q: CardQuery): CardQuery {
+  const sort = q.sort === defaultSort(q.text) ? defaultSort("") : q.sort;
+  return { ...q, text: "", semantic: false, sort, terms: [], all: [], sharesSource: false, archived: false, saved: undefined, savedFilter: undefined, page: 1 };
 }
 
 export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
   const noun = kind === "card" ? "cards" : "lorebooks";
   const Noun = kind === "card" ? "Cards" : "Lorebooks";
   const [params, setParams] = useSearchParams();
-  const asked = parseQuery(params);
-  const keys = useQuery({ ...enrichmentKeysQuery, enabled: kind === "card" });
-  const scored = keys.data?.instance_id != null;
-  // A link from when there was a score instance would otherwise be refused.
-  const q = keys.data && !scored ? withoutScores(asked) : asked;
-  const scoresOff = q !== asked;
+  const asked = parseQuery(params, useLibrary());
+  const saved = useQuery({ ...savedSearchQuery(asked.saved ?? 0), enabled: kind === "card" && asked.saved !== undefined });
+  // Until the saved search loads, the page's own terms alone would match, and act on, more cards than asked.
+  const blocked = kind === "card" && asked.saved !== undefined && !saved.data;
+  const filters = useFilterInputs(asked, kind === "card");
+  const { keys, enrichers, names } = filters;
+  const scored = (keys.data?.scorers?.length ?? 0) > 0;
+  const browse = keys.data?.browse ?? [];
+  // The core refuses a term naming no instance unless it names a merged browsable key.
+  const scoredQ = keys.data ? withoutUnnamed(asked, browse.filter((b) => !b.instance).map((b) => b.key)) : asked;
+  const scoresOff = scoredQ !== asked;
+  const settings = useQuery(settingsQuery);
+  const embeds = kind === "card" && settings.data?.vector_instance != null && settings.data.vectors_available;
+  // A semantic link with no text, or opened after the vector source went away, searches by words.
+  const unsaved = scoredQ.semantic && !(embeds && scoredQ.text) ? { ...scoredQ, semantic: false } : scoredQ;
+  const q: CardQuery = saved.data ? { ...unsaved, savedFilter: saved.data.filter } : unsaved;
   // The selection belongs to one search: paging keeps it, a new search clears it.
-  const key = JSON.stringify([q.text, q.terms]);
+  const key = JSON.stringify([q.library, q.text, q.semantic, q.terms, q.saved, q.archived]);
   const [stored, setSel] = useState<Selection>(() => emptySelection(key));
   // Reset rather than hide, so going back to an earlier search doesn't revive its picks.
   if (stored.key !== key) setSel(emptySelection(key));
   const sel = stored.key === key ? stored : emptySelection(key);
   const [facetsOpen, setFacetsOpen] = useState(true);
+  const [previewed, setPreviewed] = useState<number>();
   const [importOpen, setImportOpen] = useState(false);
   const [ungrouped, setUngrouped] = useState(readUngrouped);
   // The bar unmounts once its job starts, so the page follows the job and reloads when it ends.
@@ -77,29 +94,32 @@ export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
   useJobEvents(watching ?? 0, watching !== undefined);
   const go = (next: CardQuery) => setParams(toParams(next));
 
-  const scoreKeys = (keys.data?.keys ?? []).filter((k) => k.type === "score");
-  const grid = keys.data?.keys?.find((k) => k.grid);
-  const body = { ...(kind === "card" ? toSearch(q, scored) : toLorebookSearch(q)), ...(ungrouped ? {} : { group: "family" as const }) };
+  const unscored = enrichers.filter((e) => !e.scored);
+  const ranked = (keys.data?.scorers ?? []).map((s) => s.instance);
+  // A tile shows the grid score, or the value sorted by, which may be any instance's.
+  const scorers = new Map(
+    enrichers.map((e) => {
+      const place = ranked.indexOf(e.id);
+      return [e.id, { keys: e.keys ?? [], ...(place >= 0 && { medal: medals[place] }) }] as const;
+    }),
+  );
+  // A family's tile is its live face, which would stand in for its archived members, so archived lists ungrouped.
+  const flat = ungrouped || q.archived;
+  const body = { ...(kind === "card" ? toSearch(q, scored) : toLorebookSearch(q)), ...(flat ? {} : { group: "family" as const }) };
   const res = useQuery({
-    queryKey: ["search", kind, body],
-    queryFn: async () => must(await api.POST(route(kind, "/cards/search"), { body })),
+    ...searchQuery(kind, body),
     placeholderData: keepPreviousData,
-    // Waits for the keys, so the grid doesn't search once without scores and again with them.
-    enabled: kind !== "card" || !keys.isPending,
+    // Waits for the keys and settings, so the grid doesn't search once without scores or by words and again with them.
+    enabled: (kind !== "card" || !(keys.isPending || settings.isPending)) && !blocked,
   });
+  const scoreSorts = browse.filter((b) => b.type === "score").map((b): [Sort, string] => [`enrichment:${keyRef(b.instance, b.key)}`, b.label]);
   const sorts: [Sort, string][] = [
     ...(Object.entries(sortLabels) as [Sort, string][]),
-    ...scoreKeys.map((k): [Sort, string] => [`enrichment:${k.key}`, k.label]),
+    ...scoreSorts,
+    // A link may sort by a key the menu doesn't list, such as one that isn't browsable.
+    ...(q.sort.startsWith("enrichment:") && !scoreSorts.some(([s]) => s === q.sort) ? [[q.sort, linkedSortLabel(q.sort, enrichers)] as [Sort, string]] : []),
   ];
-  const instances = useQuery(instancesQuery);
-  const plugins = useQuery(pluginsQuery);
-  const collections = useQuery(collectionsQuery);
-  const names: Names = {
-    instances: new Map((instances.data ?? []).map((i) => [i.id, i.name])),
-    collections: new Map((collections.data ?? []).map((c) => [c.id, c.name])),
-    logos: apps(instances.data, plugins.data),
-  };
-  const imp = importers(instances.data, plugins.data);
+  const imp = importers(filters.instances.data, filters.plugins.data);
 
   const search = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -107,17 +127,13 @@ export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
     go({ ...q, text, sort: q.sort === defaultSort(q.text) ? defaultSort(text) : q.sort, page: 1 });
   };
 
-  const total = res.data?.total ?? 0;
+  const total = blocked ? 0 : (res.data?.total ?? 0);
   const last = Math.max(1, Math.ceil(total / q.size));
-  const hits = res.data?.hits ?? [];
+  const hits = blocked ? [] : (res.data?.hits ?? []);
   // Linked cards' names and avatars for the lorebook rows, in one search.
   const linkedIds = kind === "lorebook" ? [...new Set(hits.flatMap((h) => h.cards ?? []))].slice(0, 500) : [];
-  const linkedBody = { filter: { ids: linkedIds }, fields: ["name", "avatar"], page: { size: 500 } };
-  const linked = useQuery({
-    queryKey: ["search", "card", linkedBody],
-    enabled: linkedIds.length > 0,
-    queryFn: async () => must(await api.POST("/cards/search", { body: linkedBody })),
-  });
+  const linkedBody = { library: q.library, filter: { ids: linkedIds }, fields: ["name", "avatar"], page: { size: 500 } };
+  const linked = useQuery({ ...searchQuery("card", linkedBody), enabled: linkedIds.length > 0 });
   const linkedCards = new Map((linked.data?.hits ?? []).map((h) => [h.id, h]));
   const pageIds = hits.map((h) => h.id);
   const pickFor = (id: number) => ({
@@ -126,38 +142,51 @@ export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
     onPick: (shift: boolean) => setSel(pick(sel, id, shift, pageIds)),
   });
   const picking = sel.all || sel.ids.length > 0;
+  const pickPage = () => setSel({ ...sel, ids: [...new Set([...sel.ids, ...pageIds])], all: false });
 
   return (
     <div className={facetsOpen ? "cards" : "cards no-facets"}>
-      {facetsOpen && <Facets kind={kind} q={q} names={names} scores={scoreKeys} onChange={go} />}
+      {facetsOpen && <Facets kind={kind} q={q} names={names} browse={filters.browse} onChange={go} />}
       {picking ? (
         <SelectionBar
           all={sel.all}
-          total={ungrouped ? total : undefined}
+          total={flat ? total : undefined}
           kind={kind}
+          archived={q.archived}
+          library={q.library}
           query={target(sel, body)}
           ids={sel.ids}
           shown={new Map(hits.map((h) => [h.id, { id: h.id, name: text(h.fields.name), family: h.family }]))}
-          onAll={() => setSel({ ...sel, all: true })}
+          // A semantic search matches every embedded card, so "all matching" would act on far more than the results.
+          onAll={q.semantic ? undefined : () => setSel({ ...sel, all: true })}
+          onPage={pageIds.some((id) => !sel.ids.includes(id)) ? pickPage : undefined}
           onClear={() => setSel(emptySelection(key))}
           onStarted={setWatching}
         />
       ) : (
         <div className="toolbar">
-          <button className="button" onClick={() => setFacetsOpen(!facetsOpen)} aria-expanded={facetsOpen}>
+          <button className="button ghost" onClick={() => setFacetsOpen(!facetsOpen)} aria-expanded={facetsOpen}>
+            <Icon name="filters" />
             Filters
           </button>
           <form role="search" onSubmit={search}>
             <input key={q.text} className="input" type="search" name="q" defaultValue={q.text} placeholder={`Search ${noun}`} aria-label={`Search ${noun}`} />
           </form>
+          {embeds && (
+            <label title={q.text ? "Rank cards by meaning instead of matching words. Cards not embedded yet are left out." : "Semantic search needs search text."}>
+              <input type="checkbox" checked={q.semantic} disabled={!q.text} onChange={(e) => go({ ...q, semantic: e.target.checked, page: 1 })} />
+              Semantic
+            </label>
+          )}
           <select
             className="input"
             aria-label="Sort"
-            value={q.sort}
+            value={q.semantic ? "relevance" : q.sort}
+            disabled={q.semantic}
             onChange={(e) => go({ ...q, sort: e.target.value as Sort, page: 1 })}
           >
             {sorts
-              .filter(([s]) => s !== "relevance" || q.text || q.sort === "relevance")
+              .filter(([s]) => s !== "relevance" || q.text || q.sort === "relevance" || q.semantic)
               .map(([s, label]) => (
                 <option key={s} value={s}>
                   {label}
@@ -166,59 +195,123 @@ export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
           </select>
           <button
             className="button"
-            aria-pressed={ungrouped}
-            onClick={() => {
-              setUngrouped(!ungrouped);
-              saveUngrouped(!ungrouped);
-            }}
+            aria-label="Reverse order"
+            title="Reverse order"
+            aria-pressed={q.reverse}
+            disabled={q.semantic}
+            onClick={() => go({ ...q, reverse: !q.reverse, page: 1 })}
           >
-            Ungroup variants
+            {q.reverse ? "↑" : "↓"}
           </button>
           {kind === "card" && (
-            <button className="button" onClick={() => go({ ...q, view: q.view === "grid" ? "list" : "grid" })}>
-              {q.view === "grid" ? "List view" : "Grid view"}
-            </button>
+            <div className="segmented" role="group" aria-label="View">
+              {(["grid", "list"] as const).map((v) => (
+                <button key={v} className="button" aria-pressed={q.view === v} onClick={() => go({ ...q, view: v })}>
+                  {v === "grid" ? "Grid" : "List"}
+                </button>
+              ))}
+            </div>
           )}
+          <label title="Shows a card and its variants, such as forks and alternate versions, as one tile.">
+            <input
+              type="checkbox"
+              checked={!flat}
+              disabled={q.archived}
+              onChange={(e) => {
+                setUngrouped(!e.target.checked);
+                saveUngrouped(!e.target.checked);
+              }}
+            />
+            Group variants
+          </label>
           {kind === "card" && (
-            <Link className="button" to="/cards/new">
+            <Link className="button primary" to={withLibrary("/cards/new", q.library)}>
+              <Icon name="plus" />
               New card
             </Link>
           )}
-          {(imp.file || imp.url) && (
+          {(imp.file || imp.url || imp.folder) && (
             <button className="button" onClick={() => setImportOpen(!importOpen)} aria-expanded={importOpen}>
               Import {noun}
             </button>
           )}
+          {kind === "card" && !blocked && <SaveSearch q={q} saved={saved.data} />}
           <div className="chips">
-            {q.terms.map((t) => (
+            {asked.saved !== undefined && (
               <button
-                key={`${t.not ? "-" : ""}${t.kind}:${t.value}`}
-                className={t.not ? "chip excluded" : "chip"}
-                aria-label={`Remove ${termLabel(t, names)}`}
-                onClick={() => go(toggleTerm(q, t))}
+                className="chip"
+                aria-label={`Close saved search ${saved.data?.name ?? `#${asked.saved}`}`}
+                onClick={() => go({ ...q, saved: undefined, page: 1 })}
               >
-                {termLabel(t, names)} ×
+                Saved search: {saved.data?.name ?? `#${asked.saved}`}
+                <Icon name="close" />
               </button>
-            ))}
+            )}
+            <TermChips q={q} names={names} onChange={go} />
           </div>
         </div>
       )}
-      <div className="results">
+      {/* Busy while the last search's hits stand in for the next one's. */}
+      <div className="results" aria-busy={res.isPlaceholderData}>
         {/* Hidden, not unmounted, so closing it keeps the started imports listed. */}
-        {(imp.file || imp.url) && (
+        {(imp.file || imp.url || imp.folder) && (
           <section className="import-panel" aria-label={`Import ${noun}`} hidden={!importOpen}>
-            <ImportForm {...imp} />
+            {/* Keyed by library, so a switch clears the imports listed for the old one. */}
+            <ImportForm key={q.library} {...imp} library={q.library} />
           </section>
         )}
         {res.isError && <p className="error">{res.error.message}</p>}
-        {scoresOff && <p className="muted">Score filters and sort are off: no instance gives scores. Pick one in Settings, under Scores from.</p>}
-        {res.data && <p className="total">{total} {ungrouped ? (total === 1 ? noun.slice(0, -1) : noun) : total === 1 ? "result" : "results"}</p>}
-        {res.data && q.page > last && (
+        {saved.isError && <p className="error">Saved search: {saved.error.message}</p>}
+        {scoresOff && <p className="muted">Some score filters or the sort from this link are off: they name no instance or browsable key.</p>}
+        {kind === "card" && total > 0 && unscored.length > 0 && (
+          <p className="muted">
+            {unscored.map((e) => e.label).join(", ")} {unscored.length === 1 ? "hasn't" : "haven't"} scored any cards yet. Select
+            cards, then choose Score.
+          </p>
+        )}
+        {res.data && total === 0 && !q.text && !q.terms.length && !q.sharesSource && !q.archived && !q.saved ? (
+          <div className="empty-library">
+            <p>No {noun} in this library yet.</p>
+            <p>
+              {(imp.file || imp.url || imp.folder) && (
+                <button className="button primary" onClick={() => setImportOpen(true)}>
+                  Import {noun}
+                </button>
+              )}{" "}
+              <Link to="/welcome">Run the setup wizard</Link>
+            </p>
+          </div>
+        ) : res.data && !blocked && total === 0 ? (
+          <div className="empty-library">
+            <p>Nothing matches.</p>
+            <p>
+              <button className="button" onClick={() => go(cleared(q))}>
+                Clear filters
+              </button>
+            </p>
+          </div>
+        ) : (
+          res.data && !blocked && <p className="total">{total} {total === 1 ? noun.slice(0, -1) : noun}{flat ? "" : ", variants grouped"}</p>
+        )}
+        {res.data && !blocked && q.page > last && (
           <p>
             No {noun} on this page. <button className="button" onClick={() => go({ ...q, page: last })}>Go to page {last}</button>
           </p>
         )}
-        {kind === "lorebook" ? (
+        {res.isPending && !saved.isError ? (
+          kind === "card" && q.view === "grid" ? (
+            <div className="grid" role="status" aria-busy="true" aria-label={`Loading ${noun}`}>
+              {Array.from({ length: 8 }, (_, i) => (
+                <div key={i}>
+                  <div className="skeleton skeleton-art" />
+                  <div className="skeleton skeleton-name" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Loading />
+          )
+        ) : kind === "lorebook" ? (
           <table className="list">
             <tbody>
               {hits.map((h) => (
@@ -227,10 +320,17 @@ export function Cards({ kind = "card" }: { kind?: "card" | "lorebook" }) {
             </tbody>
           </table>
         ) : q.view === "grid" ? (
-          <div className="grid">
-            {hits.map((h) => (
-              <Tile key={h.id} hit={h} names={names} pick={pickFor(h.id)} grid={grid} />
-            ))}
+          <div className="grid gallery">
+            {hits.map((h, i) => {
+              const open = h.id === previewed;
+              const step = (by: number) => (hits[i + by] ? () => setPreviewed(hits[i + by]!.id) : undefined);
+              return (
+                <Fragment key={h.id}>
+                  <Tile hit={h} names={names} pick={pickFor(h.id)} scorers={scorers} open={open} onOpen={() => setPreviewed(open ? undefined : h.id)} />
+                  {open && <Preview id={h.id} onPrev={step(-1)} onNext={step(1)} onClose={() => setPreviewed(undefined)} />}
+                </Fragment>
+              );
+            })}
           </div>
         ) : (
           <table className="list">

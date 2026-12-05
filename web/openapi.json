@@ -69,6 +69,7 @@
             "enum": [
               "differs",
               "both_changed",
+              "remote_changed",
               "ahead",
               "missing",
               "error",
@@ -78,7 +79,7 @@
             "type": "string"
           },
           "suggested": {
-            "$ref": "#/components/schemas/Option"
+            "$ref": "#/components/schemas/ResolveOption"
           }
         },
         "required": [
@@ -278,6 +279,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "imported": {
+            "type": "boolean"
+          },
           "instance_id": {
             "format": "int64",
             "type": "integer"
@@ -329,6 +333,7 @@
           "autosync",
           "push",
           "paused",
+          "imported",
           "check_failures",
           "last_push",
           "created_at"
@@ -398,6 +403,65 @@
           "mime",
           "store",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "BrowseKey": {
+        "additionalProperties": false,
+        "properties": {
+          "browse": {
+            "description": "Whether the filter sidebar and sort menu list this key.",
+            "type": "boolean"
+          },
+          "grid": {
+            "description": "Whether the library grid shows this key.",
+            "type": "boolean"
+          },
+          "instance": {
+            "description": "Set when the key isn't merged, as plugins declare it with different types: a filter, sort, or facet on it then names this instance.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "instances": {
+            "description": "The enrich instances the key reads, highest priority first.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "range": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "section": {
+            "description": "The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other.",
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "instances",
+          "type",
+          "label"
         ],
         "type": "object"
       },
@@ -485,6 +549,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "blocked": {
+            "format": "int64",
+            "type": "integer"
+          },
           "cant_check": {
             "format": "int64",
             "type": "integer"
@@ -516,6 +584,7 @@
           "in_sync",
           "cant_check",
           "drifted",
+          "blocked",
           "confirm"
         ],
         "type": "object"
@@ -628,7 +697,7 @@
           },
           "options": {
             "items": {
-              "$ref": "#/components/schemas/CatalogOption"
+              "$ref": "#/components/schemas/Option"
             },
             "type": [
               "array",
@@ -776,9 +845,6 @@
               "null"
             ]
           },
-          "ingest": {
-            "type": "boolean"
-          },
           "kinds": {
             "items": {
               "type": "string"
@@ -788,12 +854,9 @@
               "null"
             ]
           },
-          "similar": {
-            "type": "boolean"
-          },
           "sorts": {
             "items": {
-              "$ref": "#/components/schemas/CatalogOption"
+              "$ref": "#/components/schemas/Option"
             },
             "type": [
               "array",
@@ -804,9 +867,7 @@
         "required": [
           "kinds",
           "filters",
-          "sorts",
-          "ingest",
-          "similar"
+          "sorts"
         ],
         "type": "object"
       },
@@ -857,106 +918,16 @@
         ],
         "type": "object"
       },
-      "CatalogMatch": {
-        "additionalProperties": false,
-        "properties": {
-          "catalog": {
-            "type": "string"
-          },
-          "catalog_id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/CatalogItem"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "catalog_id",
-          "catalog",
-          "items"
-        ],
-        "type": "object"
-      },
-      "CatalogMatches": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "/api/schemas/CatalogMatches.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "matches": {
-            "description": "One per catalog with matches",
-            "items": {
-              "$ref": "#/components/schemas/CatalogMatch"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "unreachable": {
-            "description": "Catalogs that didn't answer, which may hold more matches",
-            "items": {
-              "$ref": "#/components/schemas/CatalogRef"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "matches",
-          "unreachable"
-        ],
-        "type": "object"
-      },
-      "CatalogOption": {
-        "additionalProperties": false,
-        "properties": {
-          "label": {
-            "type": "string"
-          },
-          "value": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "value",
-          "label"
-        ],
-        "type": "object"
-      },
       "CatalogOut": {
         "additionalProperties": false,
         "properties": {
-          "error": {
-            "description": "Why the catalog couldn't describe itself",
-            "type": "string"
-          },
           "id": {
             "format": "int64",
             "type": "integer"
           },
           "info": {
             "$ref": "#/components/schemas/CatalogInfo",
-            "description": "The catalog's kinds, filters, and sorts, and whether it ingests and finds similar items"
-          },
-          "last_ingest": {
-            "$ref": "#/components/schemas/JobOut",
-            "description": "The newest catalog.ingest job"
+            "description": "The catalog's kinds, filters, and sorts"
           },
           "name": {
             "type": "string"
@@ -968,7 +939,8 @@
         "required": [
           "id",
           "name",
-          "plugin"
+          "plugin",
+          "info"
         ],
         "type": "object"
       },
@@ -993,14 +965,40 @@
           "name": {
             "type": "string"
           },
+          "needs": {
+            "description": "Capabilities the plugin needs another plugin to offer, such as ai",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "newer": {
+            "$ref": "#/components/schemas/NewerVersionOut",
+            "description": "The newest version, when this Innkeeper can't run it"
+          },
+          "notes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "protocol": {
             "format": "int64",
             "type": "integer"
+          },
+          "protocol_version": {
+            "type": "string"
           },
           "recommended": {
             "type": "boolean"
           },
           "released": {
+            "type": "string"
+          },
+          "title": {
             "type": "string"
           },
           "version": {
@@ -1023,27 +1021,6 @@
           "protocol",
           "capabilities",
           "description"
-        ],
-        "type": "object"
-      },
-      "CatalogRef": {
-        "additionalProperties": false,
-        "properties": {
-          "error": {
-            "type": "string"
-          },
-          "id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "error"
         ],
         "type": "object"
       },
@@ -1166,6 +1143,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "kind": {
+            "enum": [
+              "card",
+              "lorebook"
+            ],
+            "type": "string"
+          },
           "lorebook_id": {
             "format": "int64",
             "type": "integer"
@@ -1175,6 +1159,7 @@
           }
         },
         "required": [
+          "kind",
           "name",
           "apps"
         ],
@@ -1202,6 +1187,15 @@
             },
             "type": "object"
           },
+          "gone": {
+            "items": {
+              "$ref": "#/components/schemas/GoneSource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "rows": {
             "items": {
               "$ref": "#/components/schemas/ChangeRow"
@@ -1214,6 +1208,7 @@
         },
         "required": [
           "rows",
+          "gone",
           "counts"
         ],
         "type": "object"
@@ -1314,12 +1309,17 @@
             "format": "int64",
             "type": "integer"
           },
+          "library_id": {
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           }
         },
         "required": [
           "id",
+          "library_id",
           "name",
           "description",
           "created_at",
@@ -1495,6 +1495,11 @@
           "description": {
             "type": "string"
           },
+          "library": {
+            "description": "The library its cards come from; default 1",
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "minLength": 1,
             "type": "string"
@@ -1523,6 +1528,11 @@
           },
           "data": {
             "description": "The CCv3 data object. A card's may not contain character_book; link a lorebook instead."
+          },
+          "library": {
+            "description": "The library to create it in; default 1",
+            "format": "int64",
+            "type": "integer"
           },
           "message": {
             "type": "string"
@@ -1567,11 +1577,18 @@
             "description": "For each JSON pointer the owner just overrode, the default it replaced, so the form can mark it once the default changes.",
             "type": "object"
           },
-          "library_access": {
-            "description": "Lets an action plugin read the library while it runs an action that asks to.",
-            "type": "boolean"
+          "grants": {
+            "description": "Permissions to give the instance, from its plugin's permissions.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "name": {
+            "description": "Tells it apart from the plugin's other instances. A plugin may have one instance without a name; a singleton's is always without one.",
             "minLength": 1,
             "type": "string"
           },
@@ -1591,8 +1608,38 @@
           }
         },
         "required": [
-          "plugin",
-          "name"
+          "plugin"
+        ],
+        "type": "object"
+      },
+      "CreateSavedSearchInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/CreateSavedSearchInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sort": {
+            "description": "The sort to open it with, as search takes it.",
+            "pattern": "^(relevance|updated|name|created|enrichment:([1-9][0-9]*:)?[a-z][a-z0-9_]*)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "filter"
         ],
         "type": "object"
       },
@@ -1701,6 +1748,92 @@
         ],
         "type": "object"
       },
+      "DeleteLibraryInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/DeleteLibraryInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "confirm": {
+            "description": "The library's exact name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "DiscoveredCard": {
+        "additionalProperties": false,
+        "properties": {
+          "avatar": {
+            "description": "The head revision's avatar blob, if it has one.",
+            "type": "string"
+          },
+          "card_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "library_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "score": {
+            "description": "How alike, 0 to 1; similar cards only.",
+            "format": "double",
+            "type": "number"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "card_id",
+          "library_id",
+          "name",
+          "tags"
+        ],
+        "type": "object"
+      },
+      "DismissGoneInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/DismissGoneInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "before": {
+            "description": "The newest gone_at the owner saw",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "before"
+        ],
+        "type": "object"
+      },
       "DismissInBody": {
         "additionalProperties": false,
         "properties": {
@@ -1724,9 +1857,46 @@
         ],
         "type": "object"
       },
+      "EnrichmentInstance": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "keys": {
+            "description": "The grid key first, then the rest by label.",
+            "items": {
+              "$ref": "#/components/schemas/EnrichmentKey"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "scored": {
+            "description": "Whether the instance has stored a value for any card",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "keys",
+          "scored"
+        ],
+        "type": "object"
+      },
       "EnrichmentKey": {
         "additionalProperties": false,
         "properties": {
+          "browse": {
+            "description": "Whether the filter sidebar and sort menu list this key.",
+            "type": "boolean"
+          },
           "grid": {
             "description": "Whether the library grid shows this key.",
             "type": "boolean"
@@ -1746,6 +1916,10 @@
               "array",
               "null"
             ]
+          },
+          "section": {
+            "description": "The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other.",
+            "type": "string"
           },
           "type": {
             "type": "string"
@@ -1770,17 +1944,30 @@
             "readOnly": true,
             "type": "string"
           },
-          "instance_id": {
-            "description": "The score instance, or null when there is none.",
-            "format": "int64",
+          "browse": {
+            "description": "The filter sidebar's and sort menu's keys: each browsable key, merged across the instances that declare it with one type, labeled as the highest-priority one declares it.",
+            "items": {
+              "$ref": "#/components/schemas/BrowseKey"
+            },
             "type": [
-              "integer",
+              "array",
               "null"
             ]
           },
-          "keys": {
+          "instances": {
+            "description": "Each enabled enrich instance, with the keys its plugin declares.",
             "items": {
-              "$ref": "#/components/schemas/EnrichmentKey"
+              "$ref": "#/components/schemas/EnrichmentInstance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scorers": {
+            "description": "The grid keys a card's grid score reads, highest priority first.",
+            "items": {
+              "$ref": "#/components/schemas/Scorer"
             },
             "type": [
               "array",
@@ -1789,14 +1976,19 @@
           }
         },
         "required": [
-          "instance_id",
-          "keys"
+          "scorers",
+          "browse",
+          "instances"
         ],
         "type": "object"
       },
       "EnrichmentOut": {
         "additionalProperties": false,
         "properties": {
+          "browse": {
+            "description": "Whether the filter sidebar and sort menu list this key.",
+            "type": "boolean"
+          },
           "grid": {
             "description": "Whether the library grid shows this key.",
             "type": "boolean"
@@ -1814,6 +2006,10 @@
               "null"
             ]
           },
+          "section": {
+            "description": "The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other.",
+            "type": "string"
+          },
           "type": {
             "type": "string"
           }
@@ -1827,6 +2023,10 @@
       "EnrichmentValue": {
         "additionalProperties": false,
         "properties": {
+          "browse": {
+            "description": "Whether the filter sidebar and sort menu list this key.",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -1868,6 +2068,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "section": {
+            "description": "The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other.",
+            "type": "string"
+          },
           "stale": {
             "description": "Whether the value is about a revision that is no longer the card's head.",
             "type": "boolean"
@@ -1907,6 +2111,11 @@
             "format": "date-time",
             "type": "string"
           },
+          "archived_reason": {
+            "description": "Why the hide job archived it: duplicate, or rule:\u003cid\u003e for an archive rule.",
+            "pattern": "^(duplicate|rule:[1-9][0-9]*)$",
+            "type": "string"
+          },
           "cards": {
             "description": "Lorebooks only: IDs of linked cards",
             "items": {
@@ -1934,6 +2143,11 @@
             "type": "string"
           },
           "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "library_id": {
+            "description": "The library it belongs to",
             "format": "int64",
             "type": "integer"
           },
@@ -1975,6 +2189,7 @@
         },
         "required": [
           "id",
+          "library_id",
           "slug",
           "provenance",
           "created_at",
@@ -2112,6 +2327,10 @@
       "Facets": {
         "additionalProperties": false,
         "properties": {
+          "approximate": {
+            "description": "The counts come from a sample of the matches, scaled up; rare values may be missing.",
+            "type": "boolean"
+          },
           "collections": {
             "items": {
               "$ref": "#/components/schemas/CollectionCount"
@@ -2121,9 +2340,31 @@
               "null"
             ]
           },
+          "enrichments": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ValueCount"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "description": "By key: each text value, or each item of a list value, and how many matching cards have it. Most common first, at most 100.",
+            "type": "object"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/SourceCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "states": {
+            "items": {
+              "$ref": "#/components/schemas/StateCount"
             },
             "type": [
               "array",
@@ -2227,6 +2468,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "creator": {
+            "description": "Creator is this, in any case, ignoring spaces around it. Cards only.",
+            "maxLength": 200,
+            "type": "string"
+          },
           "enrichment": {
             "description": "Has a current value for this enrichment key from the score instance. With gte and lte, a number in that range; with missing, no value. Cards only.",
             "type": "string"
@@ -2247,6 +2493,20 @@
               "array",
               "null"
             ]
+          },
+          "instance": {
+            "description": "With enrichment: the enrich instance whose value to read. Without it, enrichment must name a browsable key, and reads the value of the highest-priority instance that declares it and has one.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "is": {
+            "description": "With enrichment: the value is this text, or a list holding it.",
+            "type": "string"
+          },
+          "lorebook": {
+            "description": "Is linked to this lorebook. Cards only.",
+            "format": "int64",
+            "type": "integer"
           },
           "lte": {
             "description": "With enrichment: the value is at most this.",
@@ -2274,8 +2534,12 @@
               "null"
             ]
           },
+          "outdated": {
+            "description": "With enrichment: true matches cards whose current value is from an older enrich_version than its plugin's, so a run without rescore would score them again.",
+            "type": "boolean"
+          },
           "shares_source": {
-            "description": "Has a source, by kind and ref, that another card or lorebook of the same kind also has.",
+            "description": "Has a source, by kind and ref, that another card or lorebook of the same kind also has. A fork's link to its original doesn't count.",
             "type": "boolean"
           },
           "source": {
@@ -2310,6 +2574,11 @@
             "readOnly": true,
             "type": "string"
           },
+          "library": {
+            "description": "The library to create it in; default the original's",
+            "format": "int64",
+            "type": "integer"
+          },
           "source": {
             "default": "ui",
             "enum": [
@@ -2319,6 +2588,39 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "GoneSource": {
+        "additionalProperties": false,
+        "properties": {
+          "gone_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "card",
+              "lorebook"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "gone_at"
+        ],
         "type": "object"
       },
       "Grant": {
@@ -2367,6 +2669,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "library_id": {
+            "format": "int64",
+            "type": "integer"
+          },
           "reason": {
             "enum": [
               "content",
@@ -2378,6 +2684,7 @@
         },
         "required": [
           "id",
+          "library_id",
           "reason",
           "distance"
         ],
@@ -2414,6 +2721,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "archived_reason": {
+            "type": "string"
+          },
           "cards": {
             "description": "Lorebooks with include cards: IDs of linked cards.",
             "items": {
@@ -2424,13 +2734,6 @@
               "array",
               "null"
             ]
-          },
-          "enrichments": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/HitEnrichment"
-            },
-            "description": "With include enrichments: the score instance's current value of each key.",
-            "type": "object"
           },
           "entries": {
             "description": "Lorebooks only: how many entries it has.",
@@ -2463,6 +2766,20 @@
             "format": "int64",
             "type": "integer"
           },
+          "score": {
+            "$ref": "#/components/schemas/HitScore",
+            "description": "With include score: the card's grid score, from the highest-priority scorer that has one."
+          },
+          "scores": {
+            "description": "With include score: each scorer's current value, highest priority first; scorers without one are left out.",
+            "items": {
+              "$ref": "#/components/schemas/HitScore"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "slug": {
             "type": "string"
           },
@@ -2494,9 +2811,16 @@
         ],
         "type": "object"
       },
-      "HitEnrichment": {
+      "HitScore": {
         "additionalProperties": false,
         "properties": {
+          "instance": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
           "stale": {
             "description": "Whether the value is about an older revision than the head.",
             "type": "boolean"
@@ -2504,6 +2828,8 @@
           "value": {}
         },
         "required": [
+          "instance",
+          "key",
           "value",
           "stale"
         ],
@@ -2562,6 +2888,11 @@
             "type": "string"
           },
           "instance_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "library": {
+            "description": "The library to import into; default 1",
             "format": "int64",
             "type": "integer"
           },
@@ -2651,12 +2982,31 @@
             "format": "date-time",
             "type": "string"
           },
+          "disabled": {
+            "type": "boolean"
+          },
+          "enrich_on_change": {
+            "type": "boolean"
+          },
+          "enrich_on_change_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "format": "int64",
             "type": "integer"
           },
-          "library_access": {
-            "type": "boolean"
+          "label": {
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -2676,6 +3026,19 @@
               "null"
             ]
           },
+          "status": {
+            "enum": [
+              "ready",
+              "needs_setup",
+              "broken",
+              "disabled"
+            ],
+            "type": "string"
+          },
+          "sync_library": {
+            "format": "int64",
+            "type": "integer"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -2684,12 +3047,17 @@
         "required": [
           "id",
           "plugin",
-          "name",
+          "label",
           "config",
           "secrets",
-          "library_access",
+          "grants",
+          "sync_library",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "disabled",
+          "enrich_on_change",
+          "enrich_on_change_since",
+          "status"
         ],
         "type": "object"
       },
@@ -2729,6 +3097,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "cards_changed": {
+            "description": "Cards the job changed in the library or an app, across every attempt; a bulk job's sums its children's.",
+            "format": "int64",
+            "type": "integer"
+          },
           "children": {
             "additionalProperties": {
               "format": "int64",
@@ -2740,6 +3113,11 @@
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "duration_ms": {
+            "description": "Milliseconds from started_at to finished_at, once the job finishes.",
+            "format": "int64",
+            "type": "integer"
           },
           "error": {
             "type": "string"
@@ -2757,6 +3135,10 @@
             "type": "integer"
           },
           "kind": {
+            "type": "string"
+          },
+          "label": {
+            "description": "The kind in words, such as Push to app; a bulk job's names its action. An unknown kind's label is the kind.",
             "type": "string"
           },
           "max_attempts": {
@@ -2777,9 +3159,14 @@
           },
           "payload": {},
           "progress": {
-            "description": "An import's has done, total, message, imported, skipped, failed, and errors. A catalog ingest's has done, total, and message, and once finished, added, updated, removed, and skipped. A running reconcile's has done and total; a finished one's is the snapshot, cut to totals in job lists and streams. An action run's has message, done, and total, and once finished, result, which job lists and streams leave out. An enrich run's has message, done, failed, total, and warnings."
+            "description": "An import's has done, total, message, imported, skipped, failed, and errors. A running reconcile's has done and total; a finished one's is the snapshot, cut to totals in job lists and streams. An action run's has message, done, and total, and once finished, result, which job lists and streams leave out. An enrich run's has message, done, failed, total, and warnings."
           },
           "run_after": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "When the first attempt started; a bulk job's is its earliest child's. A manual retry clears it.",
             "format": "date-time",
             "type": "string"
           },
@@ -2792,18 +3179,249 @@
               "failed"
             ],
             "type": "string"
+          },
+          "trigger": {
+            "description": "What started the job: a person, the worker's schedule, or another job, such as a sync's pushes.",
+            "enum": [
+              "manual",
+              "scheduled",
+              "automatic"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "kind",
+          "label",
           "payload",
           "status",
           "attempts",
           "max_attempts",
           "progress",
           "run_after",
-          "created_at"
+          "created_at",
+          "cards_changed",
+          "trigger"
+        ],
+        "type": "object"
+      },
+      "LibraryNameInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/LibraryNameInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "LibrarySettingOutInt": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "description": "The core's value, which a library without an override follows.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "value": {
+            "description": "What the library uses: its override, or the default.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "default",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "LibrarySettingOutInt64": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "description": "The core's value, which a library without an override follows.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "value": {
+            "description": "What the library uses: its override, or the default.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "default",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "LibrarySettingOutString": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "description": "The core's value, which a library without an override follows.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "value": {
+            "description": "What the library uses: its override, or the default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "default",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "LibrarySettings": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/LibrarySettings.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "duplicate_decide": {
+            "$ref": "#/components/schemas/LibrarySettingOutInt64",
+            "description": "For near duplicates, the ai instance that confirms each pair is the same card, or null for distance alone."
+          },
+          "duplicate_distance": {
+            "$ref": "#/components/schemas/LibrarySettingOutInt",
+            "description": "For near duplicates, the most bits two cards' text or avatar hashes may differ by."
+          },
+          "duplicate_keep": {
+            "$ref": "#/components/schemas/LibrarySettingOutString",
+            "description": "The duplicate hiding keeps: the best score, the oldest, or the newest."
+          },
+          "duplicates": {
+            "$ref": "#/components/schemas/LibrarySettingOutString",
+            "description": "Hiding archives duplicates: off, exact (the same content), or near (text, or the avatar of a card with the same name, within duplicate_distance bits). When not off, an import that changes cards runs hiding."
+          }
+        },
+        "required": [
+          "duplicates",
+          "duplicate_distance",
+          "duplicate_keep",
+          "duplicate_decide"
+        ],
+        "type": "object"
+      },
+      "LibrarySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/LibrarySummary.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lorebooks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "cards",
+          "lorebooks"
+        ],
+        "type": "object"
+      },
+      "LogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "level": {
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "level",
+          "message"
         ],
         "type": "object"
       },
@@ -2853,6 +3471,156 @@
         ],
         "type": "object"
       },
+      "MaintenancePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/MaintenancePreview.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "database_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failures": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "history": {
+            "$ref": "#/components/schemas/MaintenancePreviewHistoryStruct"
+          },
+          "largest": {
+            "description": "The five largest tables.",
+            "items": {
+              "$ref": "#/components/schemas/Table"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "last_backup": {
+            "description": "When the last backup job succeeded, if any has.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "purge": {
+            "$ref": "#/components/schemas/MaintenancePreviewPurgeStruct"
+          },
+          "vectors": {
+            "$ref": "#/components/schemas/MaintenancePreviewVectorsStruct"
+          }
+        },
+        "required": [
+          "database_bytes",
+          "largest",
+          "history",
+          "vectors",
+          "failures",
+          "purge"
+        ],
+        "type": "object"
+      },
+      "MaintenancePreviewHistoryStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trimmable": {
+            "description": "Rows trim would delete for keep.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "trimmable"
+        ],
+        "type": "object"
+      },
+      "MaintenancePreviewPurgeStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lorebooks": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cards",
+          "lorebooks"
+        ],
+        "type": "object"
+      },
+      "MaintenancePreviewVectorsStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "rows": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "MaintenanceRunInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/MaintenanceRunInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "trim-history",
+              "stale-vectors",
+              "clear-failures",
+              "vacuum",
+              "purge"
+            ],
+            "type": "string"
+          },
+          "days": {
+            "default": 30,
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "keep": {
+            "default": 3,
+            "format": "int64",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
       "Match": {
         "additionalProperties": false,
         "properties": {
@@ -2897,27 +3665,147 @@
         ],
         "type": "object"
       },
-      "Option": {
+      "MoveInBody": {
         "additionalProperties": false,
         "properties": {
-          "action": {
-            "enum": [
-              "bind",
-              "import",
-              "skip"
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/MoveInBody.json"
             ],
+            "format": "uri",
+            "readOnly": true,
             "type": "string"
           },
-          "card_id": {
+          "ids": {
+            "description": "The cards or lorebooks to move. Their variants come along.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "library": {
+            "description": "The library to move them to",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ids",
+          "library"
+        ],
+        "type": "object"
+      },
+      "MoveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/MoveResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "archived": {
+            "description": "How many of the moved are archived.",
             "format": "int64",
             "type": "integer"
           },
-          "why": {
+          "bound_instances": {
+            "description": "Target app instances the moved stay bound to.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "collection_memberships_dropped": {
+            "description": "How many collection memberships the moved cards lost.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "from_libraries": {
+            "description": "Libraries the moved came from.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "moved": {
+            "description": "IDs moved, the selection's variants included, ascending.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "variant_links_cleared": {
+            "description": "Moved IDs that are no longer a variant of anything.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "moved",
+          "archived",
+          "variant_links_cleared",
+          "collection_memberships_dropped",
+          "from_libraries",
+          "bound_instances"
+        ],
+        "type": "object"
+      },
+      "NewerVersionOut": {
+        "additionalProperties": false,
+        "properties": {
+          "protocol_version": {
+            "description": "The protocol_version it declares, such as 1.2",
+            "type": "string"
+          },
+          "version": {
             "type": "string"
           }
         },
         "required": [
-          "action"
+          "version",
+          "protocol_version"
+        ],
+        "type": "object"
+      },
+      "Option": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
         ],
         "type": "object"
       },
@@ -2990,6 +3878,51 @@
         },
         "type": "object"
       },
+      "PatchLibrarySettingsInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/PatchLibrarySettingsInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "duplicate_decide": {
+            "description": "An ai instance offering ai.decide, which confirms near duplicates.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "duplicate_distance": {
+            "description": "0 to 8.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "duplicate_keep": {
+            "description": "best, oldest, or newest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duplicates": {
+            "description": "off, exact, or near.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "PatchSettingsInBody": {
         "additionalProperties": false,
         "properties": {
@@ -3002,21 +3935,51 @@
             "readOnly": true,
             "type": "string"
           },
-          "onboarding_done": {
-            "description": "true once the owner finishes or skips the setup wizard; false shows it again.",
-            "type": "boolean"
-          },
-          "score_instance": {
-            "description": "An enrich instance's ID, or null to clear it.",
+          "duplicate_decide": {
+            "description": "An ai instance offering ai.decide, which confirms near duplicates.",
             "format": "int64",
             "type": [
               "integer",
               "null"
             ]
           },
+          "duplicate_distance": {
+            "description": "0 to 8.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "duplicate_keep": {
+            "description": "best, oldest, or newest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duplicates": {
+            "description": "off, exact, or near.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "onboarding_done": {
+            "description": "true once the owner finishes or skips the setup wizard; false shows it again.",
+            "type": "boolean"
+          },
           "theme": {
             "description": "An installed theme plugin's name, or empty for the default theme.",
             "type": "string"
+          },
+          "vector_instance": {
+            "description": "An enrich instance that offers vector.query. Null returns to automatic: the only working vector instance is still used, and with several, none is.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -3099,10 +4062,22 @@
               "null"
             ]
           },
+          "category": {
+            "description": "The group the Plugins page shows the plugin under",
+            "type": "string"
+          },
           "config": {
             "additionalProperties": {},
             "description": "JSON Schema for an instance's config",
             "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enrich_max_cards": {
+            "description": "For an enrich plugin: the most cards a run takes without confirm",
+            "format": "int64",
+            "type": "integer"
           },
           "enrichments": {
             "additionalProperties": {
@@ -3134,8 +4109,40 @@
               "null"
             ]
           },
+          "load_error": {
+            "description": "Set when the installed version's manifest doesn't load: why. Nothing runs the plugin, and its status is broken.",
+            "type": "string"
+          },
+          "multiple_instances": {
+            "description": "The owner may create more than one instance",
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
+          },
+          "needs": {
+            "description": "Capabilities the plugin needs another plugin to offer, such as ai",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "needs_protocol": {
+            "description": "Set when this Innkeeper can't run the installed version: the protocol_version it needs. Nothing runs the plugin, and its status is broken.",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "What the owner can grant the plugin's instances",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "previous_source": {
             "description": "Source of the version a rollback returns to",
@@ -3172,13 +4179,38 @@
             "description": "Id of the source the plugin was installed from, or builtin",
             "type": "string"
           },
+          "status": {
+            "description": "Sums up the plugin's instances: broken or needs_setup if any instance is, disabled if every one is, needs_setup with none. A theme is ready.",
+            "enum": [
+              "ready",
+              "needs_setup",
+              "broken",
+              "disabled"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "description": "The name to show: the manifest's title, or name without one",
+            "type": "string"
+          },
+          "ui_title": {
+            "description": "The panel's title, such as AI Assistant",
+            "type": "string"
+          },
+          "ui_url": {
+            "description": "The panel's page",
+            "type": "string"
+          },
           "version": {
             "type": "string"
           }
         },
         "required": [
           "name",
+          "title",
           "version",
+          "multiple_instances",
+          "status",
           "capabilities",
           "secrets",
           "source",
@@ -3339,6 +4371,68 @@
         ],
         "type": "object"
       },
+      "PreviewList": {
+        "additionalProperties": false,
+        "properties": {
+          "hits": {
+            "description": "One page, newest first, with name and avatar.",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "hits"
+        ],
+        "type": "object"
+      },
+      "PreviewRuleInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/PreviewRuleInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter",
+            "description": "Previews this filter in place of the rule's saved search's, so a rule can be previewed before it or its search is saved. saved_search_id may then be 0."
+          },
+          "id": {
+            "description": "The rule being edited, so the cards it would give back count. Leave it out for a new rule.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "page": {
+            "description": "1-based page of every list. Default 1.",
+            "format": "int64",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/RuleSpec",
+            "description": "The rule as it would be saved. It is previewed enabled."
+          }
+        },
+        "required": [
+          "rule"
+        ],
+        "type": "object"
+      },
       "Provider": {
         "additionalProperties": false,
         "properties": {
@@ -3357,6 +4451,33 @@
           "id",
           "name",
           "plugin"
+        ],
+        "type": "object"
+      },
+      "PurgeInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/PurgeInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "confirm": {
+            "description": "How many cards the query matches, as digits. A count that has changed is refused with the new one.",
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Query",
+            "description": "Selects the cards, as in POST /cards/search. Paging is ignored. It needs a filter or text."
+          }
+        },
+        "required": [
+          "query",
+          "confirm"
         ],
         "type": "object"
       },
@@ -3461,7 +4582,7 @@
             "type": "string"
           },
           "facets": {
-            "description": "Counts to return over every match: tags, collections, targets, sources. Lorebooks take targets and sources.",
+            "description": "Counts to return over every match: tags, collections, targets, sources, states (each match once per state it has on any target), or states:\u003cinstance\u003e,\u003cinstance\u003e for those targets only, or enrichment:\u003cinstance\u003e:\u003ckey\u003e for the values of a text or list key from that enrich instance, or enrichment:\u003ckey\u003e for a browsable key's, each card's from the highest-priority instance that has one. Enrichment counts are keyed by what follows enrichment:. Lorebooks take targets and sources.",
             "items": {
               "type": "string"
             },
@@ -3469,6 +4590,10 @@
               "array",
               "null"
             ]
+          },
+          "facets_only": {
+            "description": "Return only the facets: no hits, total, or next_cursor.",
+            "type": "boolean"
           },
           "fields": {
             "description": "Card data keys to return per hit, plus avatar. Default: name.",
@@ -3491,7 +4616,7 @@
             "type": "string"
           },
           "include": {
-            "description": "Extra data per hit: tags, lorebooks, targets, enrichments (the score instance's current values of its score keys and grid key). Lorebooks take cards and targets.",
+            "description": "Extra data per hit: tags, lorebooks, targets, score (the grid score, or under an enrichment sort the value sorted by). Lorebooks take cards and targets.",
             "items": {
               "type": "string"
             },
@@ -3500,16 +4625,25 @@
               "null"
             ]
           },
+          "library": {
+            "description": "The library to search; default 1.",
+            "format": "int64",
+            "type": "integer"
+          },
           "page": {
             "$ref": "#/components/schemas/Page"
           },
+          "reverse": {
+            "description": "Reverses the sort. Cards without the value sorted by stay last.",
+            "type": "boolean"
+          },
           "semantic": {
-            "description": "Not available yet: needs an embedding enricher.",
+            "description": "Rank cards by meaning instead of matching words. Needs text and a vector source (Settings, Plugins, Vectors from); sorts by relevance only. Cards not embedded yet are left out.",
             "type": "boolean"
           },
           "sort": {
-            "description": "relevance, updated, name, created, or enrichment:\u003ckey\u003e for the score instance's value of key, highest first and cards without one last. Default: relevance with text, newest first without.",
-            "pattern": "^(relevance|updated|name|created|enrichment:[a-z][a-z0-9_]*)$",
+            "description": "relevance, updated, name, created, or enrichment:\u003cinstance\u003e:\u003ckey\u003e for that enrich instance's value of key, highest first and cards without one last; enrichment:\u003ckey\u003e, naming a browsable key, sorts by the value of the highest-priority instance that declares it and has one. Default: relevance with text, newest first without.",
+            "pattern": "^(relevance|updated|name|created|enrichment:([1-9][0-9]*:)?[a-z][a-z0-9_]*)$",
             "type": "string"
           },
           "sources": {
@@ -3708,6 +4842,85 @@
         ],
         "type": "object"
       },
+      "RelatedCardsOutBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/RelatedCardsOutBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedPage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "type": "object"
+      },
+      "RelatedPage": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "enum": [
+              "creator",
+              "lorebook",
+              "collection"
+            ],
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredCard"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "items"
+        ],
+        "type": "object"
+      },
+      "RenameLibraryInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/RenameLibraryInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "Resolution": {
         "additionalProperties": false,
         "properties": {
@@ -3820,6 +5033,30 @@
         },
         "required": [
           "resolutions"
+        ],
+        "type": "object"
+      },
+      "ResolveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "bind",
+              "import",
+              "skip"
+            ],
+            "type": "string"
+          },
+          "card_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
         ],
         "type": "object"
       },
@@ -3991,6 +5228,229 @@
         ],
         "type": "object"
       },
+      "RuleCount": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "library": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "library",
+          "cards"
+        ],
+        "type": "object"
+      },
+      "RuleItem": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/RuleItem.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "description": "Can't change once the rule exists.",
+            "enum": [
+              "archive",
+              "collect",
+              "push",
+              "block"
+            ],
+            "type": "string"
+          },
+          "affected": {
+            "description": "How many cards it has archived or collected, by library.",
+            "items": {
+              "$ref": "#/components/schemas/RuleCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "all_libraries": {
+            "description": "Covers every library, including ones made later; otherwise only libraries.",
+            "type": "boolean"
+          },
+          "collection_id": {
+            "description": "For collect: the collection matching cards are kept in. The rule must cover that collection's library alone. Can't change once the rule exists.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Ignored on create; a new rule starts disabled.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "instance_id": {
+            "description": "For push: the target instance matching cards are pushed to. A card that stops matching keeps its copy there. For block: the instance matching cards are never pushed to, by anything; copies already there stay. Can't change once the rule exists.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "libraries": {
+            "description": "With all_libraries false: the libraries it covers.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "saved_search": {
+            "description": "Its saved search's name.",
+            "type": "string"
+          },
+          "saved_search_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "saved_search",
+          "affected",
+          "name",
+          "saved_search_id",
+          "action",
+          "all_libraries",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "RulePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "apply": {
+            "$ref": "#/components/schemas/PreviewList",
+            "description": "Cards it would archive, add to the collection, push to an instance that has no copy, or keep off an instance."
+          },
+          "blocked": {
+            "description": "For push: matching cards a block rule keeps off the app, which apply leaves out.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "give_back": {
+            "$ref": "#/components/schemas/PreviewList",
+            "description": "Cards it would unarchive or take out of the collection. Always empty for push and block."
+          },
+          "library": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "library",
+          "apply",
+          "give_back",
+          "blocked"
+        ],
+        "type": "object"
+      },
+      "RuleRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "RuleSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/RuleSpec.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "description": "Can't change once the rule exists.",
+            "enum": [
+              "archive",
+              "collect",
+              "push",
+              "block"
+            ],
+            "type": "string"
+          },
+          "all_libraries": {
+            "description": "Covers every library, including ones made later; otherwise only libraries.",
+            "type": "boolean"
+          },
+          "collection_id": {
+            "description": "For collect: the collection matching cards are kept in. The rule must cover that collection's library alone. Can't change once the rule exists.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Ignored on create; a new rule starts disabled.",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "description": "For push: the target instance matching cards are pushed to. A card that stops matching keeps its copy there. For block: the instance matching cards are never pushed to, by anything; copies already there stay. Can't change once the rule exists.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "libraries": {
+            "description": "With all_libraries false: the libraries it covers.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "saved_search_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "saved_search_id",
+          "action",
+          "all_libraries",
+          "enabled"
+        ],
+        "type": "object"
+      },
       "RunSettingInBody": {
         "additionalProperties": false,
         "properties": {
@@ -4030,6 +5490,88 @@
         },
         "required": [
           "action"
+        ],
+        "type": "object"
+      },
+      "SavedSearchItem": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/SavedSearchItem.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cards": {
+            "description": "How many unarchived cards it matches in the library asked about. Missing when its filter no longer reads, such as when an instance it names is gone.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "instance_id": {
+            "description": "The plugin instance that shipped it. Deleting the instance deletes it.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rules": {
+            "description": "The rules on it. Listing only.",
+            "items": {
+              "$ref": "#/components/schemas/RuleRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sort": {
+            "description": "The sort to open it with, as search takes it; rules ignore it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "filter",
+          "sort",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "Scorer": {
+        "additionalProperties": false,
+        "properties": {
+          "instance": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The plugin's enrich_version.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance",
+          "key"
         ],
         "type": "object"
       },
@@ -4094,27 +5636,70 @@
             "readOnly": true,
             "type": "string"
           },
-          "onboarding_done": {
-            "description": "Whether the owner finished or skipped the setup wizard.",
-            "type": "boolean"
-          },
-          "score_instance": {
-            "description": "The enrich instance whose values the library grid, filters, and sort use, or null. When null and exactly one enrich instance exists, that one is used.",
+          "duplicate_decide": {
             "format": "int64",
             "type": [
               "integer",
               "null"
             ]
           },
+          "duplicate_distance": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duplicate_keep": {
+            "enum": [
+              "best",
+              "oldest",
+              "newest"
+            ],
+            "type": "string"
+          },
+          "duplicates": {
+            "enum": [
+              "off",
+              "exact",
+              "near"
+            ],
+            "type": "string"
+          },
+          "onboarding_done": {
+            "description": "Whether the owner finished or skipped the setup wizard.",
+            "type": "boolean"
+          },
           "theme": {
             "description": "The selected theme plugin, or empty for the default theme.",
+            "type": "string"
+          },
+          "vector_instance": {
+            "description": "The enrich instance whose card vectors similar cards and semantic search read. When none is chosen, the only working enrich instance that makes vectors is used and reported here; null when there are none or several.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vectors_available": {
+            "description": "Whether this install has pgvector. Without it, similar cards rank by tags and semantic search is off.",
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Innkeeper's version.",
+            "readOnly": true,
             "type": "string"
           }
         },
         "required": [
+          "version",
           "theme",
           "onboarding_done",
-          "score_instance"
+          "vector_instance",
+          "vectors_available",
+          "duplicates",
+          "duplicate_distance",
+          "duplicate_keep",
+          "duplicate_decide"
         ],
         "type": "object"
       },
@@ -4141,21 +5726,6 @@
         ],
         "type": "object"
       },
-      "SettingsOption": {
-        "additionalProperties": false,
-        "properties": {
-          "label": {
-            "type": "string"
-          },
-          "value": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "type": "object"
-      },
       "SettingsOptionsResult": {
         "additionalProperties": false,
         "properties": {
@@ -4170,7 +5740,7 @@
           },
           "options": {
             "items": {
-              "$ref": "#/components/schemas/SettingsOption"
+              "$ref": "#/components/schemas/Option"
             },
             "type": [
               "array",
@@ -4224,11 +5794,55 @@
           },
           "plugin": {
             "type": "string"
+          },
+          "title": {
+            "description": "The plugin's display name.",
+            "type": "string"
           }
         },
         "required": [
           "plugin",
+          "title",
           "form"
+        ],
+        "type": "object"
+      },
+      "SimilarPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/SimilarPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "basis": {
+            "description": "embedding ranks by meaning; tags, by shared tags, when there is no vector source or pgvector, or the card has no vector yet.",
+            "enum": [
+              "embedding",
+              "tags"
+            ],
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredCard"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "basis",
+          "items"
         ],
         "type": "object"
       },
@@ -4414,6 +6028,10 @@
               "null"
             ]
           },
+          "confirm": {
+            "description": "Run past the plugin's enrich_max_cards. Without it, a larger run is refused.",
+            "type": "boolean"
+          },
           "instance_id": {
             "description": "An enrich instance",
             "format": "int64",
@@ -4426,10 +6044,39 @@
           "rescore": {
             "description": "Also send cards whose head revision already has a value from the instance. Without it, they count as skipped.",
             "type": "boolean"
+          },
+          "thorough": {
+            "description": "Ask the plugin for its most careful values rather than its fast bulk path, such as a full model evaluation.",
+            "type": "boolean"
           }
         },
         "required": [
           "instance_id"
+        ],
+        "type": "object"
+      },
+      "StateCount": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "is": {
+            "enum": [
+              "in_sync",
+              "ahead",
+              "remote_changed",
+              "diverged",
+              "missing",
+              "cant_check"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "is",
+          "cards"
         ],
         "type": "object"
       },
@@ -4457,6 +6104,23 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "Table": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes"
+        ],
         "type": "object"
       },
       "TagCount": {
@@ -4612,6 +6276,30 @@
         ],
         "type": "object"
       },
+      "UiCallInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/UiCallInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "method": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "params": {}
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
       "UpdateCollectionInBody": {
         "additionalProperties": false,
         "properties": {
@@ -4699,12 +6387,23 @@
             "description": "For each JSON pointer the owner just overrode, the default it replaced, so the form can mark it once the default changes.",
             "type": "object"
           },
-          "library_access": {
-            "description": "Lets an action plugin read the library while it runs an action that asks to.",
+          "disabled": {
+            "description": "true keeps the instance but stops everything using it; false turns it back on. Disabling a login provider ends its sessions.",
             "type": "boolean"
           },
+          "enrich_on_change": {
+            "description": "For an enrich instance: run it on the cards an import or an edit changes. Turning it on doesn't score older cards; start a run for those.",
+            "type": "boolean"
+          },
+          "grants": {
+            "description": "Replaces the instance's permissions, from its plugin's permissions. Omit to keep them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "name": {
-            "minLength": 1,
+            "description": "Empty clears it. A singleton's instance never keeps one.",
             "type": "string"
           },
           "owner_subject": {
@@ -4720,8 +6419,56 @@
             },
             "description": "Sets each secret named; null removes it. Secrets not named stay.",
             "type": "object"
+          },
+          "sync_library": {
+            "description": "For a target app: the library its syncs match against and import new items into.",
+            "format": "int64",
+            "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "UpdateSavedSearchInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/schemas/UpdateSavedSearchInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sort": {
+            "pattern": "^(relevance|updated|name|created|enrichment:([1-9][0-9]*:)?[a-z][a-z0-9_]*)?$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ValueCount": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "cards"
+        ],
         "type": "object"
       },
       "VariantOfInBody": {
@@ -5692,6 +7439,132 @@
         ]
       }
     },
+    "/cards/move": {
+      "post": {
+        "description": "Moves the cards ids, with every variant below them, to library. A moved card whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.",
+        "operationId": "move-cards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move cards to another library",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/cards/move/preview": {
+      "post": {
+        "description": "What a move would change, changing nothing. Moves the cards ids, with every variant below them, to library. A moved card whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.",
+        "operationId": "preview-move-cards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview moving cards to another library",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/cards/purge": {
+      "post": {
+        "description": "Queues a job that deletes the matching cards with their history, sources, and collection places. This can't be undone. A card pushed to an app loses its link; the app's copy stays, so archive with unpublish first to remove it. Lorebooks stay. The next blob cleanup removes images nothing else uses.",
+        "operationId": "purge-cards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurgeInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete the cards a query matches, for good",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
     "/cards/search": {
       "post": {
         "description": "Send {} to list every card that isn't archived, newest first. With catalog:\u003cid\u003e sources, also returns each catalog's first page of cards matching text, on the first library page only.",
@@ -5973,10 +7846,10 @@
         ]
       }
     },
-    "/cards/{id}/catalog-matches": {
+    "/cards/{id}/duplicates": {
       "get": {
-        "description": "Asks every catalog that finds similar items for the same content, near-identical text, or a similar avatar.",
-        "operationId": "find-card-in-catalogs",
+        "description": "Same content, near-identical text, or a similar avatar; closest first.",
+        "operationId": "list-duplicate-cards",
         "parameters": [
           {
             "in": "path",
@@ -5986,6 +7859,20 @@
               "format": "int64",
               "type": "integer"
             }
+          },
+          {
+            "description": "Most differing hash bits to count as a match",
+            "explode": false,
+            "in": "query",
+            "name": "max_distance",
+            "schema": {
+              "default": 8,
+              "description": "Most differing hash bits to count as a match",
+              "format": "int64",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -5993,7 +7880,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CatalogMatches"
+                  "items": {
+                    "$ref": "#/components/schemas/Match"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
                 }
               }
             },
@@ -6010,9 +7903,9 @@
             "description": "Error"
           }
         },
-        "summary": "Find a card in the catalogs",
+        "summary": "Find likely duplicates",
         "tags": [
-          "Catalogs"
+          "Cards"
         ]
       }
     },
@@ -6154,6 +8047,69 @@
           }
         },
         "summary": "Export a card",
+        "tags": [
+          "Cards"
+        ]
+      }
+    },
+    "/cards/{id}/in-other-libraries": {
+      "get": {
+        "description": "Up to 50 cards in other libraries with the same content, near-identical text, or a similar avatar; closest first.",
+        "operationId": "list-card-in-other-libraries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most differing hash bits to count as a match",
+            "explode": false,
+            "in": "query",
+            "name": "max_distance",
+            "schema": {
+              "default": 8,
+              "description": "Most differing hash bits to count as a match",
+              "format": "int64",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HashMatch"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Find a card in other libraries",
         "tags": [
           "Cards"
         ]
@@ -6348,6 +8304,86 @@
         "summary": "Show what a card push would send and change",
         "tags": [
           "Sync"
+        ]
+      }
+    },
+    "/cards/{id}/related": {
+      "get": {
+        "description": "Cards linked to this one: by the same creator, a shared lorebook, or a shared collection. Leaves out this card's variants and archived cards.",
+        "operationId": "list-related-cards",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "next_cursor from the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "next_cursor from the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "One group to page through; without it, the first page of every group with results. A cursor needs it.",
+            "explode": false,
+            "in": "query",
+            "name": "group",
+            "schema": {
+              "description": "One group to page through; without it, the first page of every group with results. A cursor needs it.",
+              "enum": [
+                "creator",
+                "lorebook",
+                "collection"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedCardsOutBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Find related cards",
+        "tags": [
+          "Cards"
         ]
       }
     },
@@ -6566,7 +8602,7 @@
     },
     "/cards/{id}/similar": {
       "get": {
-        "description": "Same content, near-identical text, or a similar avatar; closest first.",
+        "description": "Cards that read like this one, closest first: by meaning when a vector source is set, else by shared tags. Leaves out exact copies, this card's variants, and archived cards.",
         "operationId": "list-similar-cards",
         "parameters": [
           {
@@ -6579,17 +8615,40 @@
             }
           },
           {
-            "description": "Most differing hash bits to count as similar",
+            "description": "next_cursor from the previous page.",
             "explode": false,
             "in": "query",
-            "name": "max_distance",
+            "name": "cursor",
             "schema": {
-              "default": 8,
-              "description": "Most differing hash bits to count as similar",
+              "description": "next_cursor from the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
               "format": "int64",
-              "maximum": 32,
-              "minimum": 0,
+              "maximum": 100,
+              "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "library looks in the card's library; all, in every library.",
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "default": "library",
+              "description": "library looks in the card's library; all, in every library.",
+              "enum": [
+                "library",
+                "all"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -6598,13 +8657,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/Match"
-                  },
-                  "type": [
-                    "array",
-                    "null"
-                  ]
+                  "$ref": "#/components/schemas/SimilarPage"
                 }
               }
             },
@@ -6621,7 +8674,7 @@
             "description": "Error"
           }
         },
-        "summary": "Find likely duplicates",
+        "summary": "Find similar cards",
         "tags": [
           "Cards"
         ]
@@ -6856,7 +8909,7 @@
         ]
       },
       "put": {
-        "description": "Makes no revision. A link that would make it its own ancestor returns 409.",
+        "description": "Makes no revision. A link that would make it its own ancestor returns 409; one to another library, 400.",
         "operationId": "set-card-variant-of",
         "parameters": [
           {
@@ -6902,7 +8955,7 @@
     },
     "/cards/{id}/variants": {
       "post": {
-        "description": "Copies the head revision, and a card's collections and lorebook links, into a new card that is a variant of this one. Sources and bindings aren't copied.",
+        "description": "Copies the head revision, and a card's collections and lorebook links, into a new card that is a variant of this one. Sources and bindings aren't copied; the new one gets a source of kind innkeeper whose ref is this one's ID. Forked into another library, it isn't a variant and gets no collections.",
         "operationId": "fork-card",
         "parameters": [
           {
@@ -6955,7 +9008,7 @@
     },
     "/catalogs": {
       "get": {
-        "description": "Every instance of a catalog plugin, with its description and newest ingest job.",
+        "description": "Every working instance of a catalog plugin, with its description. Instances that are broken, or whose plugin doesn't answer, are left out.",
         "operationId": "list-catalogs",
         "responses": {
           "200": {
@@ -6986,49 +9039,6 @@
           }
         },
         "summary": "List catalogs",
-        "tags": [
-          "Catalogs"
-        ]
-      }
-    },
-    "/catalogs/{id}/ingest": {
-      "post": {
-        "description": "Queues a catalog.ingest job. Returns 409 while an earlier ingest of the catalog is unfinished.",
-        "operationId": "start-catalog-ingest",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "int64",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobOut"
-                }
-              }
-            },
-            "description": "Accepted"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Ingest a catalog's source",
         "tags": [
           "Catalogs"
         ]
@@ -7092,79 +9102,6 @@
           }
         },
         "summary": "Get a catalog item",
-        "tags": [
-          "Catalogs"
-        ]
-      }
-    },
-    "/catalogs/{id}/items/{item}/adopt": {
-      "post": {
-        "description": "Copies one version in as a new card or lorebook; a card's character_book becomes a linked lorebook. Returns 201 with the new entry, or 200 with the one an earlier adopt of the same version made.",
-        "operationId": "adopt-catalog-item",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "format": "int64",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "The catalog's item ID, with / escaped as %2F",
-            "in": "path",
-            "name": "item",
-            "required": true,
-            "schema": {
-              "description": "The catalog's item ID, with / escaped as %2F",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Default: the latest",
-            "explode": false,
-            "in": "query",
-            "name": "version",
-            "schema": {
-              "description": "Default: the latest",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EntityOut"
-                }
-              }
-            },
-            "description": "An earlier adopt's entry"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EntityOut"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Adopt a catalog item into the library",
         "tags": [
           "Catalogs"
         ]
@@ -7279,6 +9216,19 @@
     "/collections": {
       "get": {
         "operationId": "list-collections",
+        "parameters": [
+          {
+            "description": "The library; default 1",
+            "explode": false,
+            "in": "query",
+            "name": "library",
+            "schema": {
+              "description": "The library; default 1",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7307,12 +9257,13 @@
             "description": "Error"
           }
         },
-        "summary": "List collections with card counts",
+        "summary": "List a library's collections with card counts",
         "tags": [
           "Organize"
         ]
       },
       "post": {
+        "description": "Names are unique within a library.",
         "operationId": "create-collection",
         "requestBody": {
           "content": {
@@ -7482,6 +9433,7 @@
         ]
       },
       "put": {
+        "description": "The card must be in the collection's library.",
         "operationId": "add-to-collection",
         "parameters": [
           {
@@ -7526,7 +9478,7 @@
     },
     "/enrichments/keys": {
       "get": {
-        "description": "The keys the score instance's plugin declares: those that enrichment filters and sort can use. The grid key comes first, then the rest by label.",
+        "description": "The scorers, the browsable keys merged across instances, and the keys each enabled enrich instance's plugin declares: those that enrichment filters and sort can use, naming the instance.",
         "operationId": "list-enrichment-keys",
         "responses": {
           "200": {
@@ -7550,7 +9502,7 @@
             "description": "Error"
           }
         },
-        "summary": "List the score instance's enrichment keys",
+        "summary": "List enrichment keys",
         "tags": [
           "Enrichments"
         ]
@@ -7835,7 +9787,7 @@
     },
     "/instances/{id}": {
       "delete": {
-        "description": "Its jobs stay, and logins through it end.",
+        "description": "Its jobs stay, logins through it end, and the saved searches its plugin shipped go, with their rules, which give back what they did.",
         "operationId": "delete-instance",
         "parameters": [
           {
@@ -8151,7 +10103,7 @@
     },
     "/instances/{id}/check": {
       "post": {
-        "description": "Starts the plugin, even when the instance is broken; a pull target also lists the app's cards. A failed start marks the instance broken, and a good one clears that. An app error is reported but doesn't mark it broken.",
+        "description": "Starts the plugin, even when the instance is broken; a target that pushes and pulls also lists the app's cards. A failed start marks the instance broken, and a good one clears that. An app error is reported but doesn't mark it broken.",
         "operationId": "check-instance",
         "parameters": [
           {
@@ -9238,6 +11190,55 @@
         ]
       }
     },
+    "/instances/{id}/ui/call": {
+      "post": {
+        "description": "Server-sent events: an event per ui.event the plugin sends, then one result or error.",
+        "operationId": "call-plugin-ui",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UiCallInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "A stream of events"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Call a plugin panel's backend",
+        "tags": [
+          "Plugins"
+        ]
+      }
+    },
     "/jobs": {
       "get": {
         "description": "Newest first. A finished reconcile's progress is cut to its totals, an export's card_ids to a count of cards, and an action run's result is left out; get the job for the whole of each.",
@@ -9264,6 +11265,48 @@
             "name": "kind",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Only jobs run by an instance of this plugin",
+            "explode": false,
+            "in": "query",
+            "name": "plugin",
+            "schema": {
+              "description": "Only jobs run by an instance of this plugin",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only jobs started by one of these triggers; repeat it to list several",
+            "explode": true,
+            "in": "query",
+            "name": "trigger",
+            "schema": {
+              "description": "Only jobs started by one of these triggers; repeat it to list several",
+              "items": {
+                "enum": [
+                  "manual",
+                  "scheduled",
+                  "automatic"
+                ],
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Only jobs run by this instance",
+            "explode": false,
+            "in": "query",
+            "name": "instance_id",
+            "schema": {
+              "description": "Only jobs run by this instance",
+              "format": "int64",
+              "type": "integer"
             }
           },
           {
@@ -9481,6 +11524,440 @@
         ]
       }
     },
+    "/jobs/{id}/logs": {
+      "get": {
+        "description": "Oldest first: what the worker and the job's plugin logged while it ran. A job keeps its last 1000 lines.",
+        "operationId": "list-job-logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only lines after this line ID, to fetch what's new",
+            "explode": false,
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "description": "Only lines after this line ID, to fetch what's new",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 500,
+              "format": "int64",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogLine"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a job's log",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/jobs/{id}/retry": {
+      "post": {
+        "description": "Queues a failed job again with all its attempts. An import picks up from its last checkpoint. A bulk job, its children, and a maintenance run can't be retried this way.",
+        "operationId": "retry-job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Retry a failed job",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/libraries": {
+      "get": {
+        "description": "Oldest first, with how many cards and lorebooks each holds, archived ones included.",
+        "operationId": "list-libraries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LibrarySummary"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List libraries",
+        "tags": [
+          "Libraries"
+        ]
+      },
+      "post": {
+        "description": "A taken name returns 409.",
+        "operationId": "create-library",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryNameInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySummary"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a library",
+        "tags": [
+          "Libraries"
+        ]
+      }
+    },
+    "/libraries/{id}": {
+      "delete": {
+        "description": "Queues a job that deletes the library's cards and lorebooks, with their history, bindings, and sources, then its collections and the library. This can't be undone. confirm must be the library's name. Library 1 can't be deleted. The next blob cleanup removes images nothing else uses.",
+        "operationId": "delete-library",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteLibraryInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a library with its cards and lorebooks",
+        "tags": [
+          "Libraries"
+        ]
+      },
+      "patch": {
+        "description": "A taken name returns 409.",
+        "operationId": "rename-library",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameLibraryInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rename a library",
+        "tags": [
+          "Libraries"
+        ]
+      }
+    },
+    "/libraries/{id}/hide": {
+      "post": {
+        "description": "Queues a job that archives, by the library's settings, every duplicate but the one duplicate_keep picks, applies the rules that cover the library, and records why. Cards it archived on an earlier run that are no longer duplicates or no longer match their rule are unarchived. Cards the owner archived are left alone. Its progress counts each.",
+        "operationId": "hide-cards",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Archive a library's duplicates and apply its rules",
+        "tags": [
+          "Libraries"
+        ]
+      }
+    },
+    "/libraries/{id}/settings": {
+      "get": {
+        "description": "Each setting's value in this library, the core's default, and whether the library overrides it.",
+        "operationId": "get-library-settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a library's settings",
+        "tags": [
+          "Libraries"
+        ]
+      },
+      "patch": {
+        "description": "Overrides a setting for this library; null follows the default again. Settings left out don't change.",
+        "operationId": "update-library-settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchLibrarySettingsInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change a library's settings",
+        "tags": [
+          "Libraries"
+        ]
+      }
+    },
     "/lorebooks": {
       "post": {
         "operationId": "create-lorebook",
@@ -9517,6 +11994,90 @@
           }
         },
         "summary": "Create a lorebook",
+        "tags": [
+          "Lorebooks"
+        ]
+      }
+    },
+    "/lorebooks/move": {
+      "post": {
+        "description": "Moves the lorebooks ids, with every variant below them, to library. A moved lorebook whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.",
+        "operationId": "move-lorebooks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move lorebooks to another library",
+        "tags": [
+          "Lorebooks"
+        ]
+      }
+    },
+    "/lorebooks/move/preview": {
+      "post": {
+        "description": "What a move would change, changing nothing. Moves the lorebooks ids, with every variant below them, to library. A moved lorebook whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.",
+        "operationId": "preview-move-lorebooks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview moving lorebooks to another library",
         "tags": [
           "Lorebooks"
         ]
@@ -9803,10 +12364,10 @@
         ]
       }
     },
-    "/lorebooks/{id}/catalog-matches": {
+    "/lorebooks/{id}/in-other-libraries": {
       "get": {
-        "description": "Asks every catalog that finds similar items for the same content, near-identical text, or a similar avatar.",
-        "operationId": "find-lorebook-in-catalogs",
+        "description": "Up to 50 lorebooks in other libraries with the same content, near-identical text, or a similar avatar; closest first.",
+        "operationId": "list-lorebook-in-other-libraries",
         "parameters": [
           {
             "in": "path",
@@ -9816,6 +12377,20 @@
               "format": "int64",
               "type": "integer"
             }
+          },
+          {
+            "description": "Most differing hash bits to count as a match",
+            "explode": false,
+            "in": "query",
+            "name": "max_distance",
+            "schema": {
+              "default": 8,
+              "description": "Most differing hash bits to count as a match",
+              "format": "int64",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -9823,7 +12398,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CatalogMatches"
+                  "items": {
+                    "$ref": "#/components/schemas/HashMatch"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
                 }
               }
             },
@@ -9840,9 +12421,9 @@
             "description": "Error"
           }
         },
-        "summary": "Find a lorebook in the catalogs",
+        "summary": "Find a lorebook in other libraries",
         "tags": [
-          "Catalogs"
+          "Lorebooks"
         ]
       }
     },
@@ -10394,7 +12975,7 @@
         ]
       },
       "put": {
-        "description": "Makes no revision. A link that would make it its own ancestor returns 409.",
+        "description": "Makes no revision. A link that would make it its own ancestor returns 409; one to another library, 400.",
         "operationId": "set-lorebook-variant-of",
         "parameters": [
           {
@@ -10440,7 +13021,7 @@
     },
     "/lorebooks/{id}/variants": {
       "post": {
-        "description": "Copies the head revision, and a card's collections and lorebook links, into a new lorebook that is a variant of this one. Sources and bindings aren't copied.",
+        "description": "Copies the head revision, and a card's collections and lorebook links, into a new lorebook that is a variant of this one. Sources and bindings aren't copied; the new one gets a source of kind innkeeper whose ref is this one's ID. Forked into another library, it isn't a variant and gets no collections.",
         "operationId": "fork-lorebook",
         "parameters": [
           {
@@ -10488,6 +13069,108 @@
         "summary": "Make a variant of a lorebook",
         "tags": [
           "Lorebooks"
+        ]
+      }
+    },
+    "/maintenance": {
+      "get": {
+        "operationId": "preview-maintenance",
+        "parameters": [
+          {
+            "description": "Values to keep per instance, card and key.",
+            "explode": false,
+            "in": "query",
+            "name": "keep",
+            "schema": {
+              "default": 3,
+              "description": "Values to keep per instance, card and key.",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Purge cards archived at least this many days ago.",
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 30,
+              "description": "Purge cards archived at least this many days ago.",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenancePreview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview the database cleanups",
+        "tags": [
+          "Maintenance"
+        ]
+      }
+    },
+    "/maintenance/runs": {
+      "post": {
+        "description": "Queues the cleanup. While one is queued or running, returns it instead. Trim, stale vectors, and purge can't be undone.",
+        "operationId": "run-maintenance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceRunInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a database cleanup",
+        "tags": [
+          "Maintenance"
         ]
       }
     },
@@ -10745,7 +13428,7 @@
     },
     "/plugins/{name}/data": {
       "delete": {
-        "description": "Deletes the plugin's instances, database schema, and role. This can't be undone.",
+        "description": "Deletes the plugin's instances, database schema, and role, and the saved searches it shipped with their rules, which give back what they did. This can't be undone.",
         "operationId": "remove-plugin-data",
         "parameters": [
           {
@@ -10780,7 +13463,7 @@
     },
     "/plugins/{name}/install": {
       "post": {
-        "description": "Installs a version from a source and makes it current. Running jobs finish on the old version. Installing the previous version rolls back without a download.",
+        "description": "Installs a version from a source and makes it current. Running jobs finish on the old version. Installing the previous version rolls back without a download. A plugin that allows one instance and needs no setup gets its instance.",
         "operationId": "install-plugin",
         "parameters": [
           {
@@ -11211,6 +13894,489 @@
         ]
       }
     },
+    "/rules": {
+      "get": {
+        "description": "Oldest first, each with how many cards it has archived or collected in each library.",
+        "operationId": "list-rules",
+        "parameters": [
+          {
+            "description": "Only the rules that cover this library.",
+            "explode": false,
+            "in": "query",
+            "name": "library",
+            "schema": {
+              "description": "Only the rules that cover this library.",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RuleItem"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List rules",
+        "tags": [
+          "Rules"
+        ]
+      },
+      "post": {
+        "description": "It starts disabled. Preview it with POST /rules/preview, then enable it with PUT.",
+        "operationId": "create-rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleItem"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add a rule",
+        "tags": [
+          "Rules"
+        ]
+      }
+    },
+    "/rules/preview": {
+      "post": {
+        "description": "Returns, for each library the rule would cover or covers now, how many cards it would archive, collect, or push and how many it would give back, with a page of each. Changes nothing. An archive count leaves out cards another archive rule or an earlier duplicate run already holds; duplicates the hide job hasn't found yet aren't predicted. With filter, it previews that filter instead of the saved search's.",
+        "operationId": "preview-rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRuleInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RulePreview"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview a rule",
+        "tags": [
+          "Rules"
+        ]
+      }
+    },
+    "/rules/{id}": {
+      "delete": {
+        "description": "Gives back what it did: its archived cards come back, and the cards it collected leave the collection. The copies a push rule pushed stay in their app.",
+        "operationId": "delete-rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a rule",
+        "tags": [
+          "Rules"
+        ]
+      },
+      "get": {
+        "operationId": "get-rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a rule",
+        "tags": [
+          "Rules"
+        ]
+      },
+      "put": {
+        "description": "Replaces the rule. Its action, collection, and instance can't change. The hide job reruns in every library it covered or covers, applying it and giving back the cards it no longer matches. A push rule that's on instead queues a sync of its instance, which pushes the cards it matches. A card it no longer matches keeps its copy. A block rule that's on refuses every push of a card it matches to its instance.",
+        "operationId": "update-rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change a rule",
+        "tags": [
+          "Rules"
+        ]
+      }
+    },
+    "/saved-searches": {
+      "get": {
+        "description": "By name, each with how many cards it matches in the library.",
+        "operationId": "list-saved-searches",
+        "parameters": [
+          {
+            "description": "The library; default 1",
+            "explode": false,
+            "in": "query",
+            "name": "library",
+            "schema": {
+              "description": "The library; default 1",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SavedSearchItem"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List saved searches",
+        "tags": [
+          "Saved searches"
+        ]
+      },
+      "post": {
+        "description": "The filter is checked as search checks it.",
+        "operationId": "create-saved-search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSavedSearchInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchItem"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Save a search",
+        "tags": [
+          "Saved searches"
+        ]
+      }
+    },
+    "/saved-searches/{id}": {
+      "delete": {
+        "description": "Refused with 409, naming them, while rules use it.",
+        "operationId": "delete-saved-search",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a saved search",
+        "tags": [
+          "Saved searches"
+        ]
+      },
+      "get": {
+        "operationId": "get-saved-search",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a saved search",
+        "tags": [
+          "Saved searches"
+        ]
+      },
+      "patch": {
+        "operationId": "update-saved-search",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSavedSearchInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change a saved search",
+        "tags": [
+          "Saved searches"
+        ]
+      }
+    },
     "/scans": {
       "post": {
         "description": "Reads every bound item back from its app and counts the app items nothing is bound to. Changes nothing in the library or the apps. Returns the scan already queued or running, if there is one.",
@@ -11438,8 +14604,21 @@
     },
     "/source-checks": {
       "post": {
-        "description": "Follows each card's and lorebook's site sources and reads them back. With autosync on for a binding, takes an update that merges without conflicts. Returns the check already queued or running, if there is one.",
+        "description": "Follows the site sources of each card and lorebook in the library and reads them back. With autosync on for a binding, takes an update that merges without conflicts. Returns the check already queued or running, if there is one, even for another library.",
         "operationId": "start-source-check",
+        "parameters": [
+          {
+            "description": "The library; default 1",
+            "explode": false,
+            "in": "query",
+            "name": "library",
+            "schema": {
+              "description": "The library; default 1",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "202": {
             "content": {
@@ -11462,7 +14641,7 @@
             "description": "Error"
           }
         },
-        "summary": "Check every site source for updates",
+        "summary": "Check a library's site sources for updates",
         "tags": [
           "Sync"
         ]
@@ -11494,6 +14673,7 @@
               "enum": [
                 "differs",
                 "both_changed",
+                "remote_changed",
                 "ahead",
                 "missing",
                 "error",
@@ -11527,6 +14707,41 @@
           }
         },
         "summary": "List the cards and lorebooks that need the owner",
+        "tags": [
+          "Sync"
+        ]
+      }
+    },
+    "/sync/gone/dismiss": {
+      "post": {
+        "description": "Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.",
+        "operationId": "dismiss-gone-sources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissGoneInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dismiss the notice of sources found gone from their sites",
         "tags": [
           "Sync"
         ]
@@ -11577,6 +14792,19 @@
     "/tags": {
       "get": {
         "operationId": "list-tags",
+        "parameters": [
+          {
+            "description": "The library; default 1",
+            "explode": false,
+            "in": "query",
+            "name": "library",
+            "schema": {
+              "description": "The library; default 1",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -11605,7 +14833,7 @@
             "description": "Error"
           }
         },
-        "summary": "List tags with card counts",
+        "summary": "List a library's tags with card counts",
         "tags": [
           "Organize"
         ]

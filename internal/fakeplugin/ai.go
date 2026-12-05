@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -156,7 +159,7 @@ func openAIChat(ctx context.Context, conn *protocol.Conn, base string, params js
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, protocol.NewError(-32000, "model server: "+resp.Status, false)
+		return nil, protocol.Fail("model server: "+resp.Status, false)
 	}
 	res := protocol.AIChatResult{Model: "fake"}
 	var text strings.Builder
@@ -199,11 +202,16 @@ func openAIChat(ctx context.Context, conn *protocol.Conn, base string, params js
 
 // chatWithTool sends ai.chat through the core with one tool, answers each
 // tool call, and asks again, as a real consumer does. The drop-tool-call
-// mode leaves the call out of the assistant message it sends back.
+// mode leaves the call out of the assistant message it sends back. The
+// plain-chat mode sends one chat with no Run and no tools, as a consumer that
+// neither streams nor uses tools does.
 func chatWithTool(ctx context.Context, conn *protocol.Conn, run string, instance int64, mode string) error {
 	params := protocol.AIChatParams{ServiceCall: protocol.ServiceCall{Instance: instance, Run: run + "/chat"},
 		Messages: []protocol.ChatMessage{{Role: "user", Content: "Say OK."}},
 		Tools:    []protocol.ChatTool{{Name: "lookup", Parameters: json.RawMessage(`{"type": "object"}`)}}}
+	if mode == "plain-chat" {
+		params.Run, params.Tools = "", nil
+	}
 	for {
 		var res protocol.AIChatResult
 		if err := conn.Call(ctx, protocol.MethodAIChat, params, &res); err != nil {
@@ -222,4 +230,61 @@ func chatWithTool(ctx context.Context, conn *protocol.Conn, run string, instance
 		}
 		params.Tools = nil
 	}
+}
+
+// aiEmbed returns one two-dimensional vector per text: its length and 1. A
+// text containing POISON fails the call as a model rejecting an input does,
+// and one containing DENIED as a provider refusing the instance's key does.
+func aiEmbed(params json.RawMessage) (any, error) {
+	var p protocol.AIEmbedParams
+	if err := json.Unmarshal(params, &p); err != nil || len(p.Texts) == 0 {
+		return nil, protocol.NewError(protocol.CodeInvalidParams, "ai.embed needs texts", false)
+	}
+	res := protocol.AIEmbedResult{Vectors: make([][]float32, len(p.Texts))}
+	for i, t := range p.Texts {
+		if strings.Contains(t, "POISON") {
+			return nil, protocol.NewError(protocol.CodeAIRejected, "ai.embed rejects POISON", false)
+		}
+		if strings.Contains(t, "DENIED") {
+			return nil, protocol.NewError(protocol.CodeInternalError, "401 Unauthorized", false)
+		}
+		res.Vectors[i] = []float32{float32(len(t)), 1}
+	}
+	return res, nil
+}
+
+// aiDecide answers every question with certainty: a choice's first option by
+// name, a score's top level, and a noul true.
+func aiDecide(params json.RawMessage) (any, error) {
+	var p protocol.AIDecideParams
+	if err := json.Unmarshal(params, &p); err != nil || len(p.Questions) == 0 {
+		return nil, protocol.NewError(protocol.CodeInvalidParams, "ai.decide needs questions", false)
+	}
+	sure := 1.0
+	answers := map[string]protocol.DecideAnswer{}
+	for id, q := range p.Questions {
+		a := protocol.DecideAnswer{Type: q.Type}
+		switch q.Type {
+		case "choice":
+			var options map[string]string
+			if json.Unmarshal(q.Criteria, &options) != nil || len(options) == 0 {
+				return nil, protocol.NewError(protocol.CodeInvalidParams, id+": a choice needs options", false)
+			}
+			a.Choice = slices.Min(slices.Collect(maps.Keys(options)))
+			a.Probabilities, a.Confidence = map[string]float64{a.Choice: 1}, &sure
+		case "score":
+			var levels []json.RawMessage
+			if json.Unmarshal(q.Criteria, &levels) != nil || len(levels) < 2 {
+				return nil, protocol.NewError(protocol.CodeInvalidParams, id+": a score needs at least two levels", false)
+			}
+			top := float64(len(levels) - 1)
+			a.Score, a.Probabilities, a.Confidence = &top, map[string]float64{strconv.Itoa(len(levels) - 1): 1}, &sure
+		case "noul":
+			a.Noul = &sure
+		default:
+			return nil, protocol.NewError(protocol.CodeInvalidParams, id+": unknown type "+q.Type, false)
+		}
+		answers[id] = a
+	}
+	return protocol.AIDecideResult{Answers: answers, Model: "fake"}, nil
 }

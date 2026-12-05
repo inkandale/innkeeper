@@ -1,12 +1,13 @@
 image:
   repository: ghcr.io/inkandale/innkeeper
-  # Empty runs the release matching the chart's appVersion. `latest` follows main.
+  # Empty runs the release matching the chart's appVersion. `latest` follows develop.
   tag: ""
   pullPolicy: IfNotPresent
 
 # Existing Secrets the chart reads; it creates none.
 database:
-  # A postgres:// URL. PostgreSQL 15 or later.
+  # A postgres:// URL. PostgreSQL 15 or later. pgvector is optional; startup runs
+  # CREATE EXTENSION IF NOT EXISTS vector, and without it vector features stay off.
   secretName: ""
   key: uri
 secretsKey:
@@ -19,9 +20,19 @@ publicUrl: ""
 
 worker:
   concurrency: 4
+  # Serves job metrics at /metrics on port 9090 of the worker container and
+  # adds a PodMonitor, which needs the Prometheus Operator CRDs.
+  metrics:
+    enabled: false
 
 # Blob store, shared by the API and worker containers.
 persistence:
+  blobs:
+    # false mounts no blob volume, for a store elsewhere: mount it with
+    # extraVolumes and extraVolumeMounts, and set INNKEEPER_BLOB_DIR in extraEnv.
+    # On an existing release, false deletes the blobs PVC and its blobs: copy
+    # the blob directory to the new location first.
+    enabled: true
   size: 5Gi
   storageClass: ""
   accessModes: [ReadWriteOncePod]
@@ -29,7 +40,7 @@ persistence:
   plugins:
     size: 1Gi
 
-# Scheduled backups; see "Backup and restore" in the README. An empty
+# Scheduled backups; see "Backup and restore" in docs/running.md. An empty
 # `every` turns that type's schedule off.
 backup:
   assets:
@@ -60,7 +71,7 @@ resources:
 
 # Added to both containers.
 extraEnv: []
-# Mounted in both containers, such as a folder a catalog plugin reads.
+# Mounted in both containers, such as a folder an import plugin reads.
 extraVolumes: []
 extraVolumeMounts: []
 

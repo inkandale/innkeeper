@@ -10,7 +10,9 @@ import (
 	"github.com/inkandale/innkeeper/internal/api"
 	"github.com/inkandale/innkeeper/internal/auth"
 	"github.com/inkandale/innkeeper/internal/jobs"
+	"github.com/inkandale/innkeeper/internal/maintenance"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
+	iservices "github.com/inkandale/innkeeper/internal/services"
 	"github.com/inkandale/innkeeper/internal/targets"
 	"github.com/inkandale/innkeeper/web"
 )
@@ -28,18 +30,22 @@ func apiServer() error {
 		return err
 	}
 	defer svc.close()
-	if err := svc.createBuiltinSites(ctx, log); err != nil {
+	if err := svc.ensureSingletons(ctx, log); err != nil {
 		return err
 	}
-	mgr := pluginhost.NewManager(api.NoCore, 5*time.Minute, log)
+	runs := pluginhost.NewRuns(log)
+	broker := &iservices.Broker{Registry: svc.registry, Runs: runs}
+	mgr := pluginhost.NewManager(broker.Handle(runs.Handle), 5*time.Minute, log)
+	broker.Plugins = mgr
 	defer mgr.Close()
 	go stopIdlePlugins(ctx, mgr)
 
 	stopping := make(chan struct{})
-	s := &api.Server{Lib: svc.lib, Queue: jobs.New(svc.pool), Registry: svc.registry, Auth: auth.New(svc.pool),
-		Targets: targets.New(svc.pool, svc.lib, svc.registry, mgr, log), Plugins: mgr, Log: log,
+	s := &api.Server{Lib: svc.lib, Queue: jobs.New(svc.pool), Maintenance: maintenance.New(svc.pool, svc.lib),
+		Registry: svc.registry, Auth: auth.New(svc.pool),
+		Targets: targets.New(svc.pool, svc.lib, svc.registry, mgr, log), Plugins: mgr, Runs: runs, Log: log,
 		PublicURL: os.Getenv("INNKEEPER_PUBLIC_URL"), Stopping: stopping, Backups: svc.backups,
-		UI: web.Handler(web.Dist())}
+		UI: web.Handler(web.Dist()), Version: buildVersion()}
 	if err := s.Bootstrap(ctx, os.Getenv("INNKEEPER_OWNER_PASSWORD_HASH")); err != nil {
 		return err
 	}
@@ -60,4 +66,16 @@ func apiServer() error {
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
+}
+
+// serve runs the api and the worker in one process. It returns once both
+// stop, or with the first error, after which main exits and ends the other.
+func serve() error {
+	errc := make(chan error, 2)
+	go func() { errc <- apiServer() }()
+	go func() { errc <- worker() }()
+	if err := <-errc; err != nil {
+		return err
+	}
+	return <-errc
 }

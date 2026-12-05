@@ -9,17 +9,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/inkandale/innkeeper/internal/actions"
 	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/internal/plugins"
+	"github.com/inkandale/innkeeper/internal/testutil"
 	"github.com/inkandale/innkeeper/internal/tier"
 	"github.com/inkandale/innkeeper/protocol"
 )
 
 // actionEnv adds the fake plugin as an action plugin, forge, with one
-// instance, and runs a worker for action jobs.
+// instance that declares testutil.FakeEnrichments, and runs a worker for
+// action jobs.
 type actionEnv struct {
 	*testEnv
 	instID int64
@@ -33,8 +36,11 @@ func newActionEnv(t *testing.T) *actionEnv {
 	forge := *e.manifests["fake"]
 	forge.Name, forge.Capabilities = "forge", []string{"action"}
 	forge.Command = []string{forge.Command[0], "-caps=action", "-name=forge"}
+	if _, err := toml.Decode(testutil.FakeEnrichments, &forge); err != nil {
+		t.Fatal(err)
+	}
 	e.manifests["forge"] = &forge
-	id, err := e.s.Registry.CreateInstance(ctx, plugins.NewInstance{Plugin: "forge", Name: "Forge"})
+	id, err := e.s.Registry.CreateInstance(ctx, plugins.NewInstance{Plugin: "forge", Name: new("Forge")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +205,37 @@ func TestActionRunReportOnly(t *testing.T) {
 	}
 }
 
+// scores returns the test card's current values from the forge instance, by key.
+func (e *actionEnv) scores() map[string]string {
+	e.t.Helper()
+	var vals []library.Enrichment
+	e.call("GET", fmt.Sprintf("/cards/%d/enrichments", e.cardID), nil, 200, &vals)
+	out := map[string]string{}
+	for _, v := range vals {
+		if v.InstanceID == e.instID && !v.Stale {
+			out[v.Key] = string(v.Value)
+		}
+	}
+	return out
+}
+
+func TestActionRunStoresValuesOnUnchangedCard(t *testing.T) {
+	e := newActionEnv(t)
+	e.succeeded(e.start("evaluate", map[string]any{}).ID)
+	if got := e.scores(); got["quality"] != "64" || got["voice"] != "80" {
+		t.Fatalf("scores %v", got)
+	}
+}
+
+func TestActionRunStoresNoValuesForUnsavedDraft(t *testing.T) {
+	e := newActionEnv(t)
+	e.succeeded(e.start("evaluate", map[string]any{"entity": map[string]any{"kind": "card", "id": e.cardID,
+		"data": map[string]any{"name": "Brakka", "description": "Bigger."}}}).ID)
+	if got := e.scores(); len(got) != 0 {
+		t.Fatalf("scores %v", got)
+	}
+}
+
 func TestActionRunNewCardGetsImagePaths(t *testing.T) {
 	e := newActionEnv(t)
 	var b library.Blob
@@ -221,17 +258,25 @@ func TestLibraryCallRefusals(t *testing.T) {
 		res, _ := e.succeeded(e.start(action, map[string]any{"inputs": map[string]any{"call": call}}).ID)
 		return res.Raw
 	}
-	e.call("PATCH", fmt.Sprintf("/instances/%d", e.instID), map[string]any{"library_access": true}, 200, nil)
+	e.call("PATCH", fmt.Sprintf("/instances/%d", e.instID), map[string]any{"grants": []string{"library.read"}}, 200, nil)
 	if got := raw("reforge", getCard); !strings.HasPrefix(got, "error -32003") {
 		t.Errorf("without the declaration: %s", got)
 	}
 	if got := raw("lookup", getCard); !strings.Contains(got, "Brakka") || strings.Contains(got, "is_error") {
 		t.Errorf("with access: %s", got)
 	}
+	similar := map[string]any{"name": "find_similar_cards", "arguments": map[string]any{"card_id": e.cardID}}
+	if got := raw("lookup", similar); strings.HasPrefix(got, "error") {
+		t.Errorf("find_similar_cards: %s", got)
+	}
+	related := map[string]any{"name": "find_related_cards", "arguments": map[string]any{"card_id": e.cardID}}
+	if got := raw("lookup", related); strings.HasPrefix(got, "error") {
+		t.Errorf("find_related_cards: %s", got)
+	}
 	if got := raw("lookup", map[string]any{"name": "create_card", "arguments": map[string]any{"data": map[string]any{"name": "X"}}}); !strings.HasPrefix(got, "error -32003") {
 		t.Errorf("a write tool: %s", got)
 	}
-	e.call("PATCH", fmt.Sprintf("/instances/%d", e.instID), map[string]any{"library_access": false}, 200, nil)
+	e.call("PATCH", fmt.Sprintf("/instances/%d", e.instID), map[string]any{"grants": []string{}}, 200, nil)
 	if got := raw("lookup", getCard); !strings.HasPrefix(got, "error -32003") || !strings.Contains(got, "Library access") {
 		t.Errorf("without access: %s", got)
 	}

@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -321,7 +325,171 @@ func TestFinalErrorFailsEvenOnShutdown(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := q.Get(context.Background(), j.ID); got.Status != StatusFailed {
-		t.Fatalf("job after shutdown = %+v", got)
+	if got, _ := q.Get(context.Background(), j.ID); got.Status != StatusFailed || errText(got) != "the app may have the card" {
+		t.Fatalf("job after shutdown = %+v, want failed with the handler's message alone", got)
+	}
+}
+
+func TestCardsChangedAddsUpAcrossAttempts(t *testing.T) {
+	q := newQueue(t)
+	saved, release := make(chan error), make(chan struct{})
+	startWorker(t, &Worker{Queue: q, Backoff: func(int) time.Duration { return 0 }, Handlers: map[string]Handler{
+		"test": func(ctx context.Context, r *Run) error {
+			r.AddCardsChanged(2)
+			if r.Attempts == 1 {
+				saved <- r.SaveProgress(ctx)
+				<-release
+				return fmt.Errorf("%w: crashed", ErrRetry)
+			}
+			return errors.New("bad input")
+		},
+	}})
+	j, _ := q.Enqueue(context.Background(), Spec{Kind: "test"})
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	running, err := q.Get(context.Background(), j.ID)
+	close(release)
+	if err != nil || running.CardsChanged != 2 {
+		t.Fatalf("running job = %+v, %v; want 2 cards saved", running, err)
+	}
+	if got := waitStatus(t, q, j.ID, StatusFailed); got.CardsChanged != 4 {
+		t.Fatalf("failed job changed %d cards, want 4 across both attempts", got.CardsChanged)
+	}
+}
+
+func TestMetricsRecordFinishedJobOnceAcrossRetries(t *testing.T) {
+	q := newQueue(t)
+	reg := prometheus.NewRegistry()
+	startWorker(t, &Worker{Queue: q, Metrics: NewMetrics(reg), Backoff: func(int) time.Duration { return 0 }, Handlers: map[string]Handler{
+		"test": func(_ context.Context, r *Run) error {
+			r.AddCardsChanged(2)
+			if r.Attempts == 1 {
+				return fmt.Errorf("%w: flaky", ErrRetry)
+			}
+			return nil
+		},
+	}})
+	j, _ := q.Enqueue(context.Background(), Spec{Kind: "test"})
+	waitStatus(t, q, j.ID, StatusSucceeded)
+	// The worker observes just after the finish commits.
+	want := `
+# HELP innkeeper_cards_changed_total Cards finished jobs changed in the library or in an app.
+# TYPE innkeeper_cards_changed_total counter
+innkeeper_cards_changed_total{kind="test"} 4
+`
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err = promtest.GatherAndCompare(reg, strings.NewReader(want), "innkeeper_cards_changed_total"); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := promtest.GatherAndCount(reg, "innkeeper_job_duration_seconds"); err != nil || n != 1 {
+		t.Fatalf("duration series = %d, %v; want one, for the succeeded job only", n, err)
+	}
+	mfs, _ := reg.Gather()
+	for _, mf := range mfs {
+		if mf.GetName() != "innkeeper_job_duration_seconds" {
+			continue
+		}
+		h := mf.GetMetric()[0]
+		if got := h.GetHistogram().GetSampleCount(); got != 1 {
+			t.Fatalf("duration samples = %d, want 1 for the job's two attempts", got)
+		}
+		for _, l := range h.GetLabel() {
+			if l.GetName() == "status" && l.GetValue() != StatusSucceeded {
+				t.Fatalf("status label = %s, want succeeded", l.GetValue())
+			}
+		}
+	}
+}
+
+func TestOnceMakesErrorsFinalAndRefusesASecondAttempt(t *testing.T) {
+	ran := 0
+	h := Once(func(context.Context, *Run) error { ran++; return errors.New("model refused") })
+	if err := h(context.Background(), &Run{Job: Job{Attempts: 1}}); !errors.Is(err, ErrFinal) || ran != 1 {
+		t.Fatalf("first attempt: err = %v, ran %d times; want a final error after one run", err, ran)
+	}
+	err := h(context.Background(), &Run{Job: Job{Attempts: 2}})
+	if !errors.Is(err, ErrFinal) || !strings.Contains(err.Error(), "interrupted") || ran != 1 {
+		t.Fatalf("second attempt: err = %v, ran %d times; want a final error without running", err, ran)
+	}
+	if err := Once(func(context.Context, *Run) error { return nil })(context.Background(), &Run{Job: Job{Attempts: 1}}); err != nil {
+		t.Fatalf("success: err = %v", err)
+	}
+}
+
+func TestTriggerTellsScheduledManualAndAutomaticJobsApart(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	started := make(chan int64, 1)
+	startWorker(t, &Worker{Queue: q, Poll: 50 * time.Millisecond,
+		Schedules: []Schedule{{Kind: "tick", Every: time.Hour}},
+		Handlers: map[string]Handler{
+			"tick": func(ctx context.Context, r *Run) error {
+				j, err := q.EnqueueBulk(ctx, Spec{Kind: "bulk"}, []Spec{{Kind: "child"}})
+				started <- j.ID
+				return err
+			},
+		}})
+	manual, err := q.Enqueue(ctx, Spec{Kind: "child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bulkID int64
+	select {
+	case bulkID = <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("scheduled job never ran")
+	}
+	children, err := q.List(ctx, ListOptions{Parent: &bulkID})
+	if err != nil || len(children) != 1 || children[0].Trigger != TriggerAutomatic {
+		t.Fatalf("children = %+v, %v; want one automatic", children, err)
+	}
+	top, err := q.List(ctx, ListOptions{Triggers: []string{TriggerManual, TriggerScheduled}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, j := range top {
+		got[j.Kind] = j.Trigger
+	}
+	if len(top) != 2 || got["tick"] != TriggerScheduled || got["child"] != TriggerManual || top[1].ID != manual.ID {
+		t.Fatalf("manual and scheduled jobs = %+v; want the tick (scheduled) and the manual child, not the automatic bulk", top)
+	}
+}
+
+// A failed finish is retried, so the job isn't left running for another worker to repeat.
+func TestFailedFinishIsRetriedNotRunAgain(t *testing.T) {
+	q := newQueue(t)
+	ctx := context.Background()
+	if _, err := q.pool.Exec(ctx, `CREATE SEQUENCE fail_once;
+		CREATE FUNCTION fail_first_finish() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.status = 'succeeded' AND nextval('fail_once') = 1 THEN
+				RAISE EXCEPTION 'database hiccup';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_first_finish BEFORE UPDATE ON job FOR EACH ROW EXECUTE FUNCTION fail_first_finish();`); err != nil {
+		t.Fatal(err)
+	}
+	runs := make(chan struct{}, 2)
+	startWorker(t, &Worker{Queue: q, Poll: 50 * time.Millisecond, Lease: 3 * time.Second, Handlers: map[string]Handler{
+		"test": func(context.Context, *Run) error {
+			runs <- struct{}{}
+			return nil
+		},
+	}})
+	j, err := q.Enqueue(ctx, Spec{Kind: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, q, j.ID, StatusSucceeded)
+	if len(runs) != 1 {
+		t.Errorf("handler ran %d times, want 1", len(runs))
 	}
 }

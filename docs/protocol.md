@@ -1,7 +1,26 @@
 # Innkeeper plugin protocol
 
-Protocol version 1. The design behind it is in
+Protocol version 1.4. The design behind it is in
 [the core design spec](superpowers/specs/2026-10-03-innkeeper-core-design.md).
+
+## Versions
+
+The protocol has a `<major>.<minor>` version of its own, apart from
+Innkeeper's. A plugin declares the major as `protocol` and the minor it
+needs as `protocol_version`; see [Manifest](#manifest). Innkeeper runs a
+plugin with its own major and a minor no higher than its own. It doesn't
+offer a version that needs a higher minor, and the Plugins page says that
+version needs a newer Innkeeper.
+
+| Version | Adds |
+|---|---|
+| 1.0 | Everything not listed below |
+| 1.1 | The `panel` grant and `[ui] title` (see [`ui`](#ui)), the `cards.edit` permission, `host.request`'s `snapshot`, and the `context` notice (see [The bridge](#the-bridge)) |
+| 1.2 | `section` and `browse` on enrichment keys (see [Browse sections](#browse-sections)) |
+| 1.3 | `enrich_cost` and `[searches]` in the manifest (see [Manifest](#manifest) and [Enrich order and saved searches](#enrich-order-and-saved-searches)) |
+| 1.4 | `enrich_version` in the manifest and the `outdated` search term (see [Rescoring after a change](#rescoring-after-a-change)) |
+
+Set `protocol_version` to the newest minor whose features the plugin uses.
 
 ## Transport
 
@@ -20,6 +39,78 @@ Protocol version 1. The design behind it is in
 - The core handles requests concurrently and notifications in the order they
   arrive, so a plugin can rely on the order of what it sends.
 
+## Conventions
+
+New parts of the protocol follow these rules. Older names that break them
+stay as they are, so existing plugins keep working; each is listed as an
+exception.
+
+### Versioning
+
+Each addition to the protocol bumps `protocol.Minor` and adds a row to the
+[version table](#versions). A change that breaks existing plugins needs a
+new major.
+
+### Manifest or RPC
+
+Declare a fact in the [manifest](#manifest) when it is fixed for a plugin
+version. Answer it over RPC only when it depends on the instance's config,
+as `target.describe`, `action.list`, `mcp.tools`, and `initialize`'s
+`services` do.
+
+Exceptions:
+
+- `pull` is both a capability and a field of `target.describe`. The core
+  trusts the field only when the manifest declares the capability.
+- `settings.defaults` is RPC, but the core sends it to a process started
+  with an empty config.
+
+### Method names
+
+New methods are named `<capability>.<verb>`, or `<capability>.<verb>_<kind>`
+for a second item kind, such as `target.put_lorebook`.
+
+Exceptions:
+
+- The `push` and `pull` capabilities share the `target.` prefix.
+- `auth.setup.complete` has two dotted parts after the capability.
+- `mcp.tools`, `settings.defaults`, `settings.options`, and the `ai.delta`
+  notification name a noun, not a verb.
+- `target.list_lorebooks` uses the plural kind.
+- `library.call` belongs to `action` and `ui`, and the plugin sends it to the core.
+- `initialize`, `shutdown`, and the notifications `emit.card`,
+  `emit.lorebook`, `progress`, `checkpoint`, `log`, and `cancel` aren't
+  named after a capability.
+
+### Identifiers
+
+| Identifier | Pattern |
+|---|---|
+| Secret names | `^[a-z][a-z0-9_]*$` |
+| Enrichment keys | `^[a-z][a-z0-9_]*$` |
+| Record types | `^[a-z][a-z0-9_]*$` |
+| Catalog kinds and filter names | `^[a-z][a-z0-9_]*$` |
+| Settings action IDs | `^[a-z][a-z0-9_]*$` |
+| Action IDs | `^[a-z0-9-]{1,40}$` |
+| MCP tool names | `^[a-z0-9_]{1,40}$` |
+| Skill names | `^[a-z0-9-]{1,64}$` |
+| Source kinds | `^[a-z][a-z0-9-]*$` |
+| Codec formats | `^[a-z0-9]+(-[a-z0-9]+)*$` |
+
+### Shapes that differ by method
+
+- **Instance IDs.** `initialize`'s `instance_id` is a string: the instance's
+  ID in decimal, or another value for a process that serves no instance,
+  such as the [`settings`](#settings) process. A service call's `instance`
+  and a config field with `"format": "instance"` hold the ID as an integer.
+- **`data`.** `catalog.get` returns a whole CCv3 card as `data`. In
+  `action.run`, `enrich.run`, and `sites.detect`, a card's `data` is the
+  CCv3 `data` object only. A lorebook's `data` is its `character_book`
+  everywhere.
+- **File inputs.** A `file` input sends `blob`, an uploaded blob's sha256,
+  and `name` in [`import.run`](#import)'s `params`, but `path`, a file in
+  `blob_tmp`, and `name` to [`records.import`](#records).
+
 ## Manifest
 
 Each plugin folder has a `plugin.toml`:
@@ -28,20 +119,31 @@ Each plugin folder has a `plugin.toml`:
 |---|---|---|
 | `name` | yes | Lowercase words of letters and digits joined by single hyphens, starting with a letter; at most 41 characters |
 | `version` | yes | The plugin's own version |
-| `protocol` | yes | Protocol version; must be `1` |
+| `protocol` | yes | Protocol major version; must be `1` |
+| `protocol_version` | no | The protocol version the plugin needs, such as `"1.1"`, with the major of `protocol`. Without it, `1.0`. See [Versions](#versions) |
 | `command` | yes, except for themes | Program and arguments. Use `./name` for a program in the plugin folder: a relative path containing `/` is inside the folder and can't leave it, an absolute path is used as-is, and a bare name is found on `PATH` |
-| `capabilities` | yes | Any of `import`, `search`, `push`, `pull`, `action`, `records`, `enrich`, `codec`, `auth`, `mcp`, `catalog`, `sites`, `ai`, `settings`, or `theme`. A theme lists no other capability |
+| `capabilities` | yes | Any of `import`, `push`, `pull`, `action`, `records`, `enrich`, `codec`, `auth`, `mcp`, `catalog`, `sites`, `ai`, `settings`, `ui`, or `theme`. A theme lists no other capability |
 | `secrets` | no | Names of secrets the owner enters for each instance, in lowercase `snake_case` |
-| `config` | no | JSON Schema for instance settings; the UI renders a form from it. See [The config form](#the-config-form) |
-| `enrichments` | for `enrich` | Keys the plugin writes, in lowercase `snake_case`; see [`enrich`](#enrich). Each has a `label` for the UI and a `type`: `text`, `score` (needs `range = [low, high]`), or `list`. `grid = true` shows the key on the library grid, for at most one key. An `enrich` plugin must declare at least one |
+| `config` | no | JSON Schema with `type = "object"` for instance settings; the UI renders a form from it. See [The config form](#the-config-form) |
+| `enrichments` | for `enrich` | Keys the plugin writes, in lowercase `snake_case`; see [`enrich`](#enrich), and `emit.card`'s `values` under [`import`](#import). Each has a `label` for the UI and a `type`: `text`, `score` (needs `range = [low, high]`), or `list`. `grid = true` shows the key on the library grid, for at most one key. The grid key's `priority`, an integer, orders plugins: a tile shows the highest-priority score a card has, and the top three wear gold, silver, and bronze. Space priorities apart, such as by 100, so other plugins fit between. `browse` and `section` list a key in the filter sidebar and sort menu; see [Browse sections](#browse-sections). `embed` is retired and ignored. An `enrich` plugin must declare at least one |
+| `enrich_on_change` | no; only for `enrich` | The default for each new instance's **Update cards as they change** setting; the owner can turn it on or off per instance (`PATCH /instances/{id}` with `enrich_on_change`). Set it only when your calls cost the owner nothing, since the owner didn't ask for the runs. See [`enrich`](#enrich) for what the setting does. `enrich_on_import` is the retired name and still works |
+| `enrich_cost` | no; only for `enrich` | An integer, 0 by default, that orders enrich instances: an instance waits for a cheaper one that an enabled archive rule reads. Space values apart, such as by 100. See [Enrich order and saved searches](#enrich-order-and-saved-searches) |
+| `enrich_version` | no; only for `enrich` | An integer, 0 by default, for what the plugin's values mean. Raise it only when they change meaning, such as after a new prompt or model, not with every release. See [Rescoring after a change](#rescoring-after-a-change) |
+| `searches` | no; only for `enrich` | Saved searches over the plugin's own keys, under `[searches.<id>]`, each with a `name` and a `filter`. See [Enrich order and saved searches](#enrich-order-and-saved-searches) |
 | `formats` | only for `codec` | What `codec.encode` writes, each listed once: lowercase words of letters and digits joined by single hyphens, such as `png`. A codec plugin must list at least one. `json` is taken: the core exports CCv3 JSON itself |
-| `inputs` | no; only for `import` | What the web UI may send to `import.run`, each listed once: `file` sends params `blob` and `name`, `url` sends `url`. Leave it out and the UI's upload and page URL boxes don't use the plugin |
+| `bulk` | no; only for `import` | `true` for imports of large sources, such as a site dump. The core stores the cards sent between two checkpoints, about 1,000, in one transaction with the second checkpoint, and doesn't queue them for source detection |
+| `inputs` | no; only for `import` | What the web UI may send to `import.run`, each listed once: `file` sends params `blob` and `name`, `url` sends `url`, and `folder` sends no params, for an import of the folder the instance's config names. Leave it out and the UI's upload, page URL, and folder controls don't use the plugin |
 | `source_kinds` | no; only for `pull` without `push` | The site source kinds the plugin follows, such as `chub`, each listed once, in the same form as a source's `kind`. The core binds each source of these kinds to the plugin's instance and checks it for updates; see [Following site sources](#following-site-sources) |
 | `stylesheet` | only for `theme` | The theme's CSS file: a regular file inside the plugin folder, named `*.css`. A symlink that leaves the folder is rejected |
 | `icon` | no | The app's logo, shown wherever a card is linked to one of the plugin's instances: a regular file inside the plugin folder, named `*.svg`, `*.png`, or `*.webp`. A symlink that leaves the folder is rejected. The core serves it at `/api/plugins/<name>/icon` without login. Without an icon, the UI shows the plugin name's first letter |
 | `records` | only for `records` | The record types the plugin keeps; see [`records`](#records). A `records` plugin must declare at least one |
 | `database` | no | `true` gives the plugin its own PostgreSQL schema, `plugin_<name>` with `-` as `_`, and a login role limited to it |
+| `multiple_instances` | no | `true` lets the owner create more than one instance, such as one per app server. Without it, the plugin has at most one, and the core creates it when the plugin needs no secrets and no required config, except for an `auth` plugin, which always allows many. A theme can't set it |
+| `title` | no | The name the UI shows, such as `SillyTavern`, and an unnamed instance's label. Without one, the UI shows `name` |
+| `description` | no | One line saying what the plugin does, shown on the Plugins page |
+| `category` | no | The group the Plugins page shows the plugin under, such as `Apps`. Without one, it shows under Other |
 | `uses` | no | Service methods the plugin calls on other instances, each listed once, such as `["ai.chat"]`; see [`ai`](#ai) |
+| `ui` | only for `ui` | The plugin's web panel, under `[ui]`; see [`ui`](#ui) |
 | `settings` | no; only for `settings` | Buttons on the instance form, under `[settings.actions]`, each keyed by an ID matching `^[a-z][a-z0-9_]*$` with a required `label`; see [`settings`](#settings) |
 
 Unknown keys are errors.
@@ -71,24 +173,67 @@ runs on the UI's origin, so install only themes you trust.
 The UI renders the instance form from `config`. Each top-level property that
 is an object with `properties` gets its own tab, titled by its `title`; the
 other properties, the secrets, and the [`settings`](#settings) buttons go on
-**General**.
+**General**. Fields show in the order `plugin.toml` lists them.
 
 | Schema | Renders as |
 |---|---|
 | `string`, `number`, `integer`, `boolean` | A text box, number box, or checkbox |
 | `string` with `enum` | A drop-down |
+| `string` with `oneOf`, each `{const = "<value>", title = "<label>"}` | A drop-down that shows each `title` and saves its `const` |
 | `string` with `contentMediaType` | A multi-line box, whatever the media type |
 | `string` with `"x-options": true` | A text box with **Load choices**, which asks the plugin for suggestions with `settings.options`. Needs the `settings` capability |
 | `integer` with `"format": "instance"` and `"x-offers": "<method>"` | A drop-down of the working instances that offer that service, such as `ai.chat`. The value is the instance's ID |
-| `array` whose `items` is a `string` with `enum` | A checkbox per choice |
+| `array` whose `items` is a `string` with `enum` or `oneOf` | A checkbox per choice |
+| `array` whose `items` is any other `string` | A multi-line box, one item per line |
 | `object` with `properties` | A group of its properties |
 
 Anything else, or a saved value of the wrong type, is edited as raw JSON.
+
+`x-when` on a property shows it only while each named sibling, or that
+sibling's default, has one of the listed values. It hides the field and
+nothing else, so require the field with `if` and `then` as well:
+
+```toml
+[config.properties.username]
+type = "string"
+x-when = { auth = ["basic", "account"] }
+```
+
+`x-options-needs` on an `x-options` field names the siblings **Load
+choices** needs first, each with an `x-when` condition under which it is
+needed; `{}` means always. The button stays disabled, and says which fields
+to fill in, until each needed sibling or its default has a value:
+
+```toml
+[config.properties.model]
+type = "string"
+x-options = true
+x-options-needs = { provider = {}, base_url = { provider = ["openai-compatible"] } }
+```
+
+`"x-advanced": true` on a property moves it into a collapsed **Advanced**
+section at the end of its group. The section starts open when one of its
+fields is set.
+
+`x-secrets` on `config` describes the secrets: a `title` and `description`
+for each, and an `x-when` that works as above. Each key must be in `secrets`.
+Without a `title`, the form labels a secret from its name, so `api_key` reads
+"API key".
+
+```toml
+[config.x-secrets.password]
+title = "Password"
+x-when = { auth = ["basic", "account"] }
+```
 
 A field with a `default` shows it until the owner changes it, and then offers
 **Reset**. A field left at its default, or typed back to it, is absent from
 the saved config, so apply your defaults yourself. When a default changes
 after the owner overrode it, the field says **Default updated**.
+
+The core refuses to save config that doesn't match the schema, ignoring
+`required`: an instance missing a required key is saved and shows **Needs
+setup**. Config saved before a schema change is checked when it is next saved.
 
 ## Lifecycle
 
@@ -103,11 +248,13 @@ after the owner overrode it, the field says **Default updated**.
    | `blob_stores` | Blob store paths, by store name |
    | `blob_tmp` | Folder for new blob files |
    | `database_url` | PostgreSQL URL for the plugin's role, whose `search_path` is its schema. Empty unless the manifest sets `database = true` |
+   | `features` | The optional core features this install has. `vectors` means core stores `vector` enrichment values; without it, skip computing them |
 
    Reply with `protocol`, `name`, `version`, and `capabilities`. These must
    match the manifest, or the core stops the plugin. An `ai` plugin also
    replies with `services`: the service methods this instance offers, such
-   as `["ai.chat"]`. The core stops a plugin that lists a service outside its
+   as `["ai.chat"]`. An `enrich` plugin with a `vector` key replies with
+   `["vector.query"]`. The core stops a plugin that lists a service outside its
    capabilities.
 
    Don't contact external services during `initialize`. Report bad
@@ -130,7 +277,17 @@ not in memory.
 
 ## Errors
 
-Use standard JSON-RPC errors. Answer unknown methods with `-32601`.
+| Code | Go constant | Meaning |
+|---|---|---|
+| `-32700` | `CodeParseError` | The message isn't valid JSON |
+| `-32600` | `CodeInvalidRequest` | The request isn't valid, such as a call before `initialize` |
+| `-32601` | `CodeMethodNotFound` | The receiver doesn't implement the method. Answer every unknown method with it |
+| `-32602` | `CodeInvalidParams` | The params are malformed or name something the method can't accept |
+| `-32603` | `CodeInternalError` | The receiver failed unexpectedly, such as a handler panic |
+| `-32000` | `CodeFailed` | The call failed for a reason the message tells the owner, such as the app refusing a card |
+| `-32003` | `CodeForbidden` | The core refuses a call the plugin isn't allowed to make |
+| `-32004` | `CodeRemoteNotFound` | The plugin doesn't have the ID: a `remote_id`, a catalog item or version, or a record |
+| `-32010` | `CodeAIRejected` | A model provider refuses the request as invalid, such as tools for a model without tool support |
 
 `data` may be any JSON value. When it is an object, set `data.retryable` to
 `true` if the same call might succeed later, such as after a timeout or a
@@ -141,6 +298,43 @@ rate limit:
 ```
 
 The core re-queues jobs that fail with a retryable error and fails the rest.
+
+## Writing a plugin in Go
+
+The Go package `github.com/inkandale/innkeeper/protocol` has a type for
+every message in this document. `protocol.Serve` runs the plugin:
+
+```go
+func main() {
+	protocol.Serve(protocol.Plugin[instance]{
+		Init: func(ctx context.Context, p protocol.InitializeParams) (*instance, error) {
+			return &instance{blobTmp: p.BlobTmp}, nil
+		},
+		Methods: map[string]func(*instance, context.Context, json.RawMessage) (any, error){
+			protocol.MethodCodecDecode: (*instance).decode,
+		},
+	})
+}
+```
+
+`Serve`:
+
+- answers `initialize` with the `name`, `version`, and `capabilities` in
+  `./plugin.toml`, so the version lives only in the manifest
+- passes each later call to its entry in `Methods`, with the state `Init`
+  built for this instance
+- answers a call before `initialize` with `-32600`, an unknown method with
+  `-32601`, and `shutdown` with an empty reply unless `Methods` has it
+- exits with status 1 when the connection fails
+
+An `ai` plugin sets `Services` to list each instance's service methods. To
+notify or call the core from a method, use `protocol.Peer(ctx)`. A test can
+run the plugin over pipes with `protocol.NewConn` and
+`Plugin.Handler(manifest)`.
+
+Build errors with `protocol.Fail(msg, retryable)` for `-32000`,
+`protocol.InvalidParams(err)` for `-32602`, and `protocol.NewError` for any
+other code.
 
 ## Cancelling a request
 
@@ -156,6 +350,25 @@ Stop the work for that request, including calls to paid services. A reply is
 optional; the sender ignores it. Ignore a `cancel` for an `id` you aren't
 answering, since your reply may already be on its way. Plugins built on the
 Go `protocol.Conn` get this for free: the handler's context is cancelled.
+
+## Logging a run
+
+During any call that carries a `run` token, such as `import.run`,
+`action.run`, or `enrich.run`, send a `log` notification to add a line to the
+log of the job the run belongs to. The owner reads it on the job's page.
+
+| Param | Meaning |
+|---|---|
+| `run` | The run's token |
+| `level` | `info`, `warn`, or `error`. Optional; the default is `info` |
+| `message` | One line, up to 4 KiB; longer lines are cut |
+
+```json
+{"jsonrpc": "2.0", "method": "log", "params": {"run": "Q5MBGXK2YHRWZ7PJ3NCV4D6TLA", "level": "warn", "message": "chub:812 version 3 skipped: no date"}}
+```
+
+A job keeps its last 1,000 lines. Write to stderr for anything that isn't
+about one run: the core logs it per plugin process, not per job.
 
 ## Capability methods
 
@@ -180,7 +393,7 @@ Notifications, each with `run`:
 
 | Method | Params | Meaning |
 |---|---|---|
-| `emit.card` | `item`, `card`, `avatar` | One card. `item` is your stable ID for the source, such as a file path. `card` is a CCv3 card (`spec` must be `chara_card_v3`). `avatar` is optional: a file you wrote to `blob_tmp` |
+| `emit.card` | `item`, `card`, `avatar`, `version`, `created`, `values` | One card. `item` is your stable ID for the source, such as a file path. `card` is a CCv3 card (`spec` must be `chara_card_v3`). The rest are optional. `avatar` is a file you wrote to `blob_tmp`. `version` is the source's label for this version, stored as the revision's message. `created` is the source's date for it, an RFC 3339 time, stored as the revision's date. `values` maps keys your manifest's `enrichments` declares to values, stored as enrichments from your instance |
 | `emit.lorebook` | `item`, `lorebook` | One standalone lorebook, a CCv3 `character_book` |
 | `progress` | `done`, `total`, `message` | How far you've got. `total` and `message` are optional |
 | `checkpoint` | `checkpoint` | Any JSON value that tells you where to resume |
@@ -192,9 +405,18 @@ Notifications, each with `run`:
 
 - Send a checkpoint after each item, or every few items. The core saves it
   only after storing everything you sent before it.
-- After a resume you may send items again. The core skips an item whose
-  `item` and content it has imported before, so importing the same source
-  twice adds nothing.
+- One `item` is one card in the import's library, so send each version of
+  an item in order, oldest first. A version the card already has adds
+  nothing, so importing the same source twice, or items sent again after a
+  resume, adds nothing. A new version becomes the card's new revision, unless
+  the owner edited the card since the last import: then it waits in the
+  changes queue as an update to review, merged against the last imported
+  version.
+- A version whose `created` is older than the last one stored or waiting for
+  that item is skipped, so a version sent out of order can't replace a newer one.
+- A value whose key the manifest doesn't declare, or that doesn't fit its
+  type or range, is dropped with a warning in the job's progress. The card
+  is still stored. Values are stored only when the card changed.
 - An embedded `character_book` becomes a separate lorebook linked to the card.
 - A card the core can't read counts as failed. The import goes on.
 - The core moves each `avatar` file into its blob store, so don't reuse the
@@ -243,7 +465,6 @@ same way and waits a second, so don't add your own delay.
 Two optional methods let the owner claim a new server with this provider.
 Both run before any instance exists, with an empty config and no secrets. A
 plugin without them returns -32601 and can't be used to claim.
-`innkeeper plugin check` accepts either a form from `auth.setup` or -32601.
 
 **`auth.setup`** takes no params and replies with `form`, a JSON Schema
 object as in `auth.begin`.
@@ -331,8 +552,9 @@ If the app no longer has the card, reply with error `-32004`.
 
 **`target.list`** and **`target.list_lorebooks`** take no params and say what
 the app already has, so the owner can link a library item to one instead of
-pushing a copy. Both need the `pull` capability. Page through the app
-yourself and reply with every item:
+pushing a copy. Both need the `pull` capability, and the core sends them only
+to a plugin that also pushes. Page through the app yourself and reply with
+every item:
 
 ```json
 {"items": [{"remote_id": "42", "name": "Brakka"}]}
@@ -376,8 +598,7 @@ changes queue.
 |---|---|
 | `target.describe` | `pull` true, `update` false. Leave `character_book` out of `fields`; the core doesn't compare embedded books. Set `lorebooks` to `standalone` to follow lorebook sources |
 | `target.get`, `target.get_lorebook` | The site's current copy. A card check sets `avatar`, so return the image when asked. Leave `lorebook_remote_ids` out of `target.get` |
-| `target.list`, `target.list_lorebooks` | `{"items": []}`. Instance checks and `innkeeper plugin check` call them |
-| `target.put`, `target.put_lorebook` | Don't implement. The core never pushes to a pull-only plugin |
+| `target.put`, `target.put_lorebook`, `target.list`, `target.list_lorebooks` | Don't implement. The core never pushes to a pull-only plugin or lists its items |
 
 Errors and stability:
 
@@ -427,15 +648,14 @@ letters and digits. The core moves the file, so don't reuse the path.
 
 ### `catalog`
 
-A catalog serves a collection of cards and lorebooks the owner searches and
-adopts from, without putting them in the library. An **ingested** catalog
-copies its source into its own schema (`database = true`) and answers
-`catalog.ingest`. A **pass-through** catalog forwards each call to a remote
-site and stores nothing.
+A catalog lets the owner search a remote site's cards and lorebooks without
+putting them in a library. It forwards each call to the site and stores
+nothing. To copy a source into Innkeeper, write an [`import`](#import) plugin
+instead.
 
 Every item has an `id` you assign that never changes, a `kind` in lowercase
 `snake_case`, and one or more versions, each named by a string you choose.
-The core adopts kinds `card` and `lorebook`.
+The core matches kinds `card` and `lorebook` against the library.
 Reply with error `-32004` for an ID or version you don't have. Check params
 before reaching your source, so a bad request gets `-32602` even when the
 source is down.
@@ -447,8 +667,6 @@ source is down.
 | `kinds` | The kinds you hold, such as `["card", "lorebook"]` |
 | `filters` | The filters `catalog.search` accepts. Each has `name` (lowercase `snake_case`), `label`, `type`, and, for `enum` only, `options`: a list of `{value, label}` |
 | `sorts` | The orders `catalog.search` accepts, each `{value, label}`. The first is the default |
-| `ingest` | `true` if you answer `catalog.ingest` |
-| `similar` | `true` if you answer `catalog.similar` |
 
 | Filter `type` | Value in a search |
 |---|---|
@@ -485,30 +703,13 @@ cursor for the following page, or empty on the last. Each item has:
 |---|---|
 | `id` | The item |
 | `version` | A version name, or empty for the latest |
-| `avatar` | `true` to write the card's image to `blob_tmp`. Adopt and `innkeeper plugin check` set it |
+| `avatar` | `true` to write the card's image to `blob_tmp`. `innkeeper plugin check` sets it |
 
 Reply with `item` (as in search), `version`, `versions` (newest first, each
 `{version, created}`, with `created` in RFC 3339 if you know it), `data` (a
 CCv3 card for a card, a CCv3 `character_book` for a lorebook), and `avatar`,
 the file you wrote to `blob_tmp`, or empty. The core moves the file, so don't
 reuse the path.
-
-**`catalog.similar`** finds near-duplicates of a library item.
-
-| Param | Meaning |
-|---|---|
-| `kind` | The kind to search |
-| `hashes` | The library item's hashes |
-| `max_distance` | The most bits `text_simhash` or `image_phash` may differ by |
-| `limit` | The most items to return, 1 to 100 |
-
-Reply with `items` that share `content_hash` or fall within `max_distance`
-on either other hash, closest first.
-
-**`catalog.ingest`** copies your source into your schema. It takes `run` and
-`checkpoint` and sends `progress` and `checkpoint` notifications, all as in
-`import.run`. Reply with the counts `added`, `updated`, `removed`, and
-`skipped`. Search keeps serving what you have while an ingest runs.
 
 ```json
 {"jsonrpc": "2.0", "id": 8, "method": "catalog.search", "params": {"q": "dwarf", "kind": "card", "filters": {"site": "chub"}, "page": {"size": 1}}}
@@ -571,9 +772,9 @@ errors or times out is skipped and logged; detection never fails an import or
 a sync. While no `sites` instance works, imported items wait for detection
 until one does.
 
-At startup the core creates one instance of each built-in `sites` plugin whose
-manifest has no `secrets` and no `required` keys in `config`. It does this once
-per plugin, so an instance the owner deletes stays deleted.
+At startup and after an install, the core creates the instance of every plugin
+that allows one instance, isn't a theme or `auth` plugin, and has no `secrets`
+and no `required` keys in `config`. An instance the owner deletes stays deleted.
 
 ### `mcp`
 
@@ -659,6 +860,11 @@ Reply with:
 | `proposal` | The entity's complete new `data`, or absent. Include unchanged keys: a key you leave out counts as removed |
 | `report` | A report, or absent |
 | `raw` | The model's raw output, which the owner can open. Optional |
+| `values`, `meta` | Enrichment values about the entity, as in an `enrich.run` result. Optional |
+
+The core stores `values` only when the run was on a saved card and the data
+it sent is the card's head revision, unchanged. Values are then checked as
+`enrich.run`'s are, and an enrich run without rescore skips that revision.
 
 A report:
 
@@ -679,6 +885,11 @@ A report:
 `medium`, or `low`. A finding's `text`, a dimension's `key` and `label`, and a
 move's `to` must not be empty. A reply with an invalid report, or a `proposal`
 that isn't an object, fails the run.
+
+A finding is a problem with what the entity already holds. A suggestion is an
+improvement that no finding covers, such as content the entity lacks. Don't
+repeat a finding as a suggestion: the owner can tick both, and Refine then asks
+for the same change twice.
 
 The core then keeps only the changes in the action's scope:
 
@@ -717,7 +928,7 @@ core while it answers `action.run`:
 | Param | Meaning |
 |---|---|
 | `run` | The run's token |
-| `name` | `search_cards`, `get_card`, `get_lorebook`, or `get_history` |
+| `name` | `search_cards`, `find_similar_cards`, `find_related_cards`, `get_card`, `get_lorebook`, or `get_history` |
 | `arguments` | The tool's arguments, as Innkeeper's MCP server takes them |
 
 The reply has `content` and `is_error`, as `mcp.call`'s does. A failure the
@@ -725,8 +936,9 @@ model should see, such as an unknown card ID, comes back with
 `is_error: true`.
 
 The core refuses with error `-32003` when the action doesn't declare
-`library`, when the owner hasn't turned on **Library access** for the
-instance (it's off by default), or for any other tool. Access ends with the
+`library`, when the owner hasn't given the instance the `library.read`
+grant (off by default; **Library access** on the instance form), or for any
+other tool. Access ends with the
 run: once the owner stops it, calls get `-32003` within a few seconds, and a
 call with the token of a run that has finished gets `-32602`.
 
@@ -826,9 +1038,27 @@ a record with the same ID.
 ### `enrich`
 
 An `enrich` plugin computes values about a card revision, such as an AI's
-quality score. The core stores every result, and the library grid, filters,
-and sort use the values of the instance the owner picks under **Scores
-from**. The core sends revisions only when the owner asks, never on save.
+quality score. The core stores every result, and filters and sort can use
+any instance's values. A card's **grid score**, on its tile, is its value of
+the grid key from the highest-priority instance that has one. The core sends
+revisions when the owner asks, and for an instance with **Update cards as
+they change** on (default: the manifest's `enrich_on_change`), as cards
+change:
+
+- The core queues a run for a card when an import creates or revises it,
+  when the owner edits it or restores a revision through the API, or when
+  the owner unarchives it by itself. Quick repeated saves join the run
+  still queued.
+- Hourly, a "Catch up changed cards" job queues the cards changed or
+  restored since the setting was turned on that hold no value or vector
+  from the instance at their head revision and haven't failed on it in
+  the last day. It sends at most the plugin's card cap per run, and none
+  while another enrich run for that instance is queued or running.
+- Turning the setting on doesn't score older cards; a run the owner starts
+  does.
+- A card that failed, whether in the plugin or in storing its values, is
+  tried again a day later.
+- Archived cards are never sent, whatever started the run.
 
 Declare each key in the manifest:
 
@@ -836,7 +1066,7 @@ Declare each key in the manifest:
 capabilities = ["enrich"]
 
 [enrichments]
-quality = { type = "score", range = [0, 100], label = "Quality", grid = true }
+quality = { type = "score", range = [0, 100], label = "Quality", grid = true, priority = 300 }
 voice = { type = "score", range = [0, 100], label = "Voice" }
 summary = { type = "text", label = "Summary" }
 ```
@@ -846,6 +1076,46 @@ summary = { type = "text", label = "Summary" }
 | `text` | A JSON string |
 | `score` | A JSON number within `range`, ends included |
 | `list` | A JSON array of strings |
+| `vector` | An object `{"space": "...", "vector": [numbers]}`. Core stores it as the card's vector, not as an enrichment value. `space` (1 to 200 bytes) names what made the vector; core compares only vectors in one space. At most one `vector` key per plugin, it can't set `multiple_instances`, and the plugin must offer `vector.query`. A value is at most 64 KiB of JSON, about 4,000 dimensions |
+
+#### Browse sections
+
+The filter sidebar and sort menu list only browsable keys:
+
+- A key with `browse = true` is browsable.
+- The grid key always is.
+- In a plugin that sets `browse` on no key, every key but a `vector` one is.
+
+Other keys show only on the card page. Filters, sort, and facets can still
+use them by naming the instance.
+
+`section` puts a browsable key under a sidebar heading; a key without one
+goes under Other. `section` needs `browse` or `grid`.
+
+| Section | Holds |
+|---|---|
+| `score` | How good the card is, such as a quality score |
+| `popularity` | How the card does with readers, such as a site's rating |
+| `kind` | What the card is: type, format, point of view, language, topics |
+| `warnings` | Content ratings and content flags |
+| `problems` | Defects to fix, such as lint problems |
+
+Browsable keys with the same name and type merge across plugins into one
+entry, labeled as the highest-priority instance declares it. A filter, sort,
+or facet that names no instance, such as `{"enrichment": "quality", "gte": 70}`,
+reads each card's value from the first instance that has one: by the key's
+`priority`, highest first, then oldest instance first. Only a grid key has a
+`priority`; other keys count as 0. A key whose type differs between plugins
+doesn't merge, so filters on it name the instance.
+
+```toml
+protocol_version = "1.2"
+
+[enrichments]
+quality = { type = "score", range = [0, 100], label = "Quality", grid = true, priority = 300, browse = true, section = "score" }
+pov = { type = "text", label = "Point of view", browse = true, section = "kind" }
+voice = { type = "score", range = [0, 100], label = "Voice" }
+```
 
 **`enrich.run`** computes values for up to 20 revisions.
 
@@ -853,6 +1123,7 @@ summary = { type = "text", label = "Summary" }
 |---|---|
 | `run` | Token for this call, an opaque string. Put it in every notification you send for it |
 | `revisions` | `[{"card_id", "revision_id", "data"}]`, 1 to 20 of them. `data` is CCv3 `data` without `character_book` |
+| `thorough` | `true` when the owner rescored a card from its page and wants your most careful values, not a fast bulk path. Optional |
 
 While it runs, send `progress` notifications with `run`, `message`, and
 optional `done` and `total`, as in `action.run`. The owner sees the latest
@@ -876,14 +1147,70 @@ warning for each. A revision with `error`, or missing from
 counts. Reply with a JSON-RPC error only when the whole call failed, such as
 a missing API key: every revision in it fails.
 
+**`vector.query`** takes `text` (plus `instance`, as for the `ai` methods) and
+replies with a vector value, `{"space", "vector"}`, in the same space as the
+plugin's card vectors. Core calls it to turn a search query into a vector.
+The plugin offers it by listing it in `initialize`'s `services`.
+
 A run isn't retried. When the owner stops one, the core sends `cancel` and
 keeps what earlier calls stored.
+
+#### Rescoring after a change
+
+The core stores each value and vector with the manifest's `enrich_version`.
+When your values change meaning, such as after a new prompt or model, raise
+it:
+
+```toml
+protocol_version = "1.4"
+enrich_version = 2
+```
+
+A run the owner starts without rescore then sends a card again when its
+head's value from the instance has an older `enrich_version`. The hourly
+sweep still sends only cards with no value at their head, so raising the
+version never starts a run over the whole library. To see those cards
+first, the owner searches with the `outdated` term, such as
+`{"enrichment": "quality", "outdated": true}`: it matches cards whose
+current value of the key is from an older `enrich_version`.
 
 ```json
 {"jsonrpc": "2.0", "id": 12, "method": "enrich.run", "params": {"run": "Q4M6PCZTLGA7RJW2K5QXN3HBVY", "revisions": [{"card_id": 4, "revision_id": 812, "data": {"name": "Brakka", "description": "A towering orc."}}, {"card_id": 5, "revision_id": 813, "data": {"name": "Mira"}}]}}
 {"jsonrpc": "2.0", "method": "progress", "params": {"run": "Q4M6PCZTLGA7RJW2K5QXN3HBVY", "message": "Evaluating Brakka", "done": 0, "total": 2}}
 {"jsonrpc": "2.0", "id": 12, "result": {"results": [{"revision_id": 812, "values": {"quality": 78, "voice": 88}, "meta": {"model": "claude-opus-5-5", "prompt": "evaluate-2"}}, {"revision_id": 813, "error": "the model returned no JSON"}]}}
 ```
+
+#### Enrich order and saved searches
+
+The owner can make **rules**: saved searches with an action, such as
+archiving what they match, that the core keeps applied. An instance
+**gates** a library when an enabled archive rule covering it reads the
+instance and **Update cards as they change** is on for it. A card in that
+library waits, in sweep and on-change runs, while
+a gate with a lower `enrich_cost` has neither a value nor a failure for its
+head revision; the run counts it under `waiting`. Once the gate answers,
+the core applies the rules to those cards and queues the cards still
+unarchived on the costlier instances. A run the owner starts never waits.
+Give a free check a low cost and a model call a high one, so the check can
+archive a card before the model sees it.
+
+A plugin can ship saved searches over its own keys:
+
+```toml
+[searches.junk]
+name = "Junk"
+filter = { or = [
+  { enrichment = "problems", is = "too_short" },
+  { enrichment = "problems", is = "placeholder" },
+] }
+```
+
+A filter is a search filter of `and`, `or`, `not`, and `enrichment` terms
+with `gte`, `lte`, `missing`, `is`, or `outdated`. Each term names one of the plugin's
+keys and no instance: when the owner creates an instance, the core saves
+each search with that instance filled in. A name already taken gets the
+instance's label appended, such as "Junk (Card lint)". The core never makes
+a rule from one.
 
 ### `ai`
 
@@ -895,6 +1222,7 @@ the core forwards the consumer's calls to it.
 |---|---|
 | `ai.chat` | One model turn: messages and optional tools in, text and tool calls out |
 | `ai.embed` | One vector per text |
+| `ai.decide` | Typed questions about one state in, an answer with probabilities per question out |
 
 **Offering.** List the methods the instance offers in initialize's
 `services`, from its config. Don't contact the model during `initialize`.
@@ -933,7 +1261,34 @@ without tool support, replies `-32010`. Rate limits and timeouts are
 retryable errors.
 
 **`ai.embed`** takes `instance` and `texts`, and replies with `vectors`, one
-array of numbers per text, in order.
+array of numbers per text, in order, and optionally `model`, the model that
+made them. Reply `-32010` only when the provider
+refuses a text, so the core can skip that card. Any other error, such as a
+refused key, is that card's error in the enrich run's report.
+
+**`ai.decide`** asks questions about one state and gets each answer as
+probabilities, not text, in the shape of a decision model's `/v1/systemone`.
+Each question is answered on its own against the same state.
+
+| Param | Meaning |
+|---|---|
+| `instance` | The provider instance |
+| `state` | What the questions are about: a JSON string, or any JSON value |
+| `questions` | Questions by an ID you choose: `{"type", "instructions", "criteria"}`. A `choice` picks one option; its `criteria` is an object of option name to description. A `score` places the state on 2 to 10 levels; its `criteria` is an array of level descriptions, low to high. A `noul` asks whether `instructions`, a statement, is true; it has no `criteria` |
+| `images` | Image URLs, which may be `data:` URLs, that go with the state. Optional |
+
+Reply with `answers` under the same IDs, and `model`. Each answer has its
+`type` and:
+
+| Type | Fields |
+|---|---|
+| `choice` | `choice`, the likeliest option; `probabilities` by option; `confidence` |
+| `score` | `score`, the probability-weighted level from 0 to the top level, which can fall between levels; `probabilities` by level number, as a string; `confidence` |
+| `noul` | `noul`, the probability the statement is true |
+
+`confidence`, from 0 to 1, is how concentrated `probabilities` are: 1 when
+one option or level has it all. A provider may answer through a chat model,
+whose probabilities are rougher; set its confidence lower to match.
 
 When the caller cancels a call, the core cancels the provider's.
 
@@ -942,6 +1297,106 @@ When the caller cancels a call, the core cancels the provider's.
 {"jsonrpc": "2.0", "method": "ai.delta", "params": {"run": "mine-1", "text": "Hello"}}
 {"jsonrpc": "2.0", "id": "c4", "result": {"text": "Hello", "model": "gpt-4o-mini"}}
 ```
+
+### `ui`
+
+A `ui` plugin shows a web panel in the owner's browser. The panel talks to
+the plugin's process through core. Core has no knowledge of what the panel
+does.
+
+```toml
+capabilities = ["ui"]
+
+[ui]
+title = "AI Assistant"
+entry = "ui/index.html"
+slot = "corner"
+permissions = ["library.read", "cards.push", "cards.collect", "cards.edit"]
+```
+
+| Key | Meaning |
+|---|---|
+| `title` | The panel's name, on its bubble, its header, and its Show switch. Required |
+| `entry` | The panel's HTML file, inside a subfolder of the plugin folder. Core serves that whole folder |
+| `slot` | Where the panel opens. Only `corner`: a chat-sized panel opened from a bubble in the page's corner |
+| `permissions` | What the owner may grant an instance, each listed once |
+
+#### Permissions
+
+A permission does nothing until the owner grants it on the instance (all are
+off by default). `PATCH /instances/{id}` takes `grants`, which replaces the
+instance's grants.
+
+| Permission | Lets the plugin |
+|---|---|
+| `library.read` | Send `library.call` during a run |
+| `cards.push` | Open core's push dialog with `host.request` |
+| `cards.collect` | Open core's add-to-collection dialog with `host.request` |
+| `cards.edit` | Read the open card's draft in `host.context`, and send it changes with `host.request` |
+
+Core also offers every `ui` instance the `panel` grant, shown as **Show {title}**.
+Without it the panel has no bubble. Don't list `panel` in `permissions`.
+
+An `action` plugin can always be granted `library.read`.
+
+#### The bundle and its sandbox
+
+Core serves the folder holding `entry` at `/api/plugin-ui/<name>/` to anyone,
+with no login. **Put nothing secret in that folder.**
+
+The panel runs in an iframe with `sandbox="allow-scripts"`. It has an opaque
+origin, so it can't read the owner's session or call the API. Core's
+Content-Security-Policy lets it load scripts, styles, images, and fonts only
+from the bundle's own URL, `/api/plugin-ui/<name>/` on the page's host, and sets
+`connect-src 'none'`. The panel has no network; the bridge below is its only
+way out.
+
+#### The bridge
+
+The panel sends `window.parent.postMessage` messages; core replies to the
+panel's window. Each message is `{"id", "call", ...}`, where `id` is a safe
+integer the panel chooses. A panel runs at most 4 `ui.call`s at once.
+
+| `call` | Fields | Reply |
+|---|---|---|
+| `ui.call` | `method`, `params` | Any number of `{id, event}`, then one `{id, result}` or `{id, error}` |
+| `ui.abort` | none | None; cancels the `ui.call` with that `id` |
+| `host.context` | none | `{id, result}` with `library` (the ID), `card` (the card on screen, if any), `theme` (CSS token values), and `grants`. With `cards.edit` while a card's Forge is open, also `draft`: `card`, `revision` (the revision the draft started from), `snapshot` (an ID for this read), and `data`, unsaved edits included |
+| `host.openCard` | `card` | Opens the card page |
+| `host.request` | `request`: `push` or `add-to-collection`, and `card` | Opens core's dialog; needs `cards.push` or `cards.collect`. The owner confirms in the dialog. A request while a dialog is open is ignored |
+| `host.request` | `request`: `propose`, `card`, and `params`: `revision`, optional `snapshot`, and `proposal`, an object of field text of at most 64 keys and 256 KiB | Needs `cards.edit`. Opens the card's Review tab. Review compares the proposal with the draft `host.context` returned as `snapshot` when its card and revision match, and with that revision's data otherwise. The host keeps a panel's last 32 reads. Keys other than the card's text fields are dropped with a warning, and a newer proposal replaces an unreviewed one |
+
+A failed call replies `{id, error}` with a message.
+
+Core also sends `{"notice": "context"}`, with no `id`, when the card on screen
+or the card of the open Forge changes. Call `host.context` to read the new
+context.
+
+#### `ui.call`
+
+Core sends **`ui.call`** when the panel does and waits for the reply, which
+ends the call.
+
+| Param | Meaning |
+|---|---|
+| `run` | Token for this call. Put it in every notification and `library.call` you send for it |
+| `method` | The panel's method name, chosen by the plugin |
+| `params` | The panel's params |
+
+The plugin may send these while it answers:
+
+- **`ui.event`** with `run` and `data`, any JSON, which reaches the panel as an
+  `{id, event}`. Core drops one over 64 KiB. If the browser falls 256 events
+  behind, core ends the stream.
+- `library.call` with the `library.read` grant, as under
+  [Reading the library](#reading-the-library).
+- Service calls, such as `ai.chat`, as the manifest's `uses` allows.
+
+The reply becomes the panel's `result`. Answer an unknown method with
+`-32601`. An error with a code other than `-32603` shows the panel its
+message, so return `protocol.Fail` for text the owner should see. An untyped
+Go error, which is `-32603`, shows the panel only "the plugin failed". When
+the panel leaves, core sends `cancel`.
 
 ### `settings`
 
@@ -1024,13 +1479,21 @@ It loads the manifest, then checks that:
 - an unknown method returns `-32601` within 5 seconds
 - a `push` or `pull` plugin's `target.describe` reply is valid, and claims `pull` only
   if the manifest declares it
-- a plugin whose `target.describe` claims `pull` answers `target.list` and
+- an `auth` plugin's `auth.begin` returns a `redirect` or a `form` with
+  `"type": "object"`, or an error other than `-32601`, and its `auth.setup`
+  returns such a form or `-32601`
+- a `push` plugin whose `target.describe` claims `pull` answers `target.list` and
   `target.list_lorebooks` within 5 seconds, with a `remote_id` on every item
   it returns. A target checked without its app can only return an error, so
   an error other than `-32601` counts as an answer.
 - a plugin whose `target.describe` claims `delete` answers `target.delete`,
   and `target.delete_lorebook` if it keeps standalone lorebooks, in the same
   way
+- a `push` plugin whose `target.describe` claims `delete` answers
+  `target.put` of a sample card, and `target.put_lorebook` of a sample
+  lorebook if it keeps standalone lorebooks, with a `remote_id` or an error
+  other than `-32601`, then deletes what it put. A target that can't delete
+  isn't sent a put, so a check against a real app leaves nothing in it.
 - a plugin that pulls without pushing answers `-32004` to `target.get` for
   `innkeeper-contract:none`, and to `target.get_lorebook` if it keeps standalone
   lorebooks
@@ -1038,42 +1501,55 @@ It loads the manifest, then checks that:
   `blob_tmp` with a valid extension, decodes it back, and returns an error
   when asked to decode a file that isn't a card
 - an `mcp` plugin's `mcp.tools` reply has valid, unique names, valid input
-  schemas, and comes within 5 seconds
+  schemas, and comes within 5 seconds; `mcp.call` of each tool with `{}` as
+  its arguments returns a result or an error other than `-32601`
 - an `action` plugin's `action.list` reply has valid actions with unique IDs,
   and `action.run` of each, on a sample card or lorebook with the action's
   first field and empty inputs, returns a valid reply or an error other than
   `-32601` within 5 seconds. The check answers `library.call` with `-32601`
 - an `action` plugin's `skills`, if any, are valid with unique names
+- a `ui` plugin's `ui.call` of an unknown method returns `-32601`
 - a `records` plugin's `records.list` for each type returns valid summaries with
   unique IDs, or an error other than `-32601`. When it answers with records,
   `records.get` of the first returns an object, and `records.put` of that object
   with its `id` replies with an ID. When it lists records, `records.get` and
-  `records.delete` of `innkeeper-contract:none` return `-32004`
+  `records.delete` of `innkeeper-contract:none` return `-32004`, and
+  `records.import` from each input a type takes, a URL that can't resolve or
+  a small text file in `blob_tmp`, returns valid summaries or an error other
+  than `-32601`
+- an `import` plugin's `import.run` with `{}` as its params and a null
+  checkpoint returns a reply or an error other than `-32601` within 5 seconds
 - an `enrich` plugin's `enrich.run` of a sample card returns, within 5
   seconds, a result for its revision whose values are all declared and valid,
   or an error other than `-32601`
-- an `ai` plugin's `ai.chat` and `ai.embed`, for each it lists in `services`,
-  return a reply or an error other than `-32601` within 5 seconds. Checked
-  without a connection, a provider can only fail, which counts as an answer
+- an `ai` plugin's `ai.chat`, `ai.embed`, and `ai.decide`, for each it lists in `services`,
+  return a valid reply or an error other than `-32601` within 5 seconds. A
+  chat reply has text or tool calls, an embed reply one vector per text, and
+  a decide reply an answer of each question's type. Checked without a
+  connection, a provider can only fail, which counts as an answer
+- a `settings` plugin's `settings.defaults` returns defaults or `-32601`, and
+  `settings.run` of each of its `settings.actions` on an empty draft returns
+  a reply or an error other than `-32601`
 - a plugin that declares `uses` runs with the provider plugin in
   `INNKEEPER_PROVIDER_PLUGIN` behind the core's service broker, and the
   provider talks to a fake OpenAI-compatible server. Its config fields with
-  `format = "instance"` point at the provider. Running its actions and
-  `enrich.run`: a service call gets the provider's reply; the reply's two
+  `format = "instance"` point at the provider. Making the calls above for its
+  tools, actions, records, imports, `enrich.run`, and settings actions: a
+  service call gets the provider's reply; the reply's two
   streamed pieces reach the plugin as `ai.delta`; a tool call the model makes
   comes back with the same id, name, and arguments, and a `tool` message
   answering it; and cancelling the plugin's call ends the provider's request
   within 5 seconds. A tool call's `extra` isn't checked, because the OpenAI
-  format has no field for it
+  format has no field for it. A plugin whose only capability that can call a
+  service is `ui` is checked only for starting behind the broker, because the
+  kit can't call a panel's own methods, so test its service use in the plugin
 - a `catalog` plugin's `catalog.describe` reply is valid; `catalog.search`
   pages one item at a time without repeats and refuses an undeclared filter
   with `-32602`; `catalog.get` returns `-32004` for an unknown ID, and for the
   first search result returns data that hashes to its `content_hash` and, if
-  it returns an avatar, one inside `blob_tmp`; and, if it claims `similar`,
-  `catalog.similar` finds that item by its own hashes. Without `INNKEEPER_PLUGIN_CONFIG`, a
+  it returns an avatar, one inside `blob_tmp`. Without `INNKEEPER_PLUGIN_CONFIG`, a
   catalog may refuse search with an error other than `-32601`, and may then
-  answer `catalog.get` and `catalog.similar` the same way; the checks that
-  need an item pass
+  answer `catalog.get` the same way; the checks that need an item pass
 - a `sites` plugin's `sites.detect` finds no source in a plain card
   (`{"name": "Contract"}`) or a plain lorebook (`{"entries": []}`) and
   refuses `data` that isn't an object with `-32602`; its `sites.parse`
@@ -1108,10 +1584,13 @@ categories = ["Apps", "Import", "Login"]
 
 [[plugin]]
 name = "lumiverse"
+title = "Lumiverse"
 version = "0.2.0"
 protocol = 1
-capabilities = ["push", "pull", "search"]
+protocol_version = "1.1"
+capabilities = ["push", "pull"]
 description = "Push and pull cards and lorebooks with a Lumiverse server."
+notes = "- Push lorebooks as world books\n- Read cards back after a push"
 category = "Apps"
 recommended = true
 
@@ -1125,15 +1604,30 @@ sha256 = "<hex sha256 of the tarball>"
 - List every version you want owners to be able to install, not only the
   newest.
 - `category` groups a plugin in the setup wizard. `categories` is the order
-  the wizard shows them in; unlisted ones follow alphabetically.
-- `recommended = true` marks a plugin the Plugins page suggests. Innkeeper
-  shows the mark only for the `official` source.
+  the wizard shows them in; unlisted ones follow alphabetically. The wizard
+  folds a category named `Advanced`, for plugins few owners need.
+- `title` is the name the setup wizard shows, as in the manifest.
+- `protocol_version` is the manifest's; leave both out for `1.0`. Innkeeper
+  offers the newest version whose protocol it speaks. When the newest listed
+  version needs a newer Innkeeper, the Plugins page says so.
+- `notes` says what changed in that version, as plain text with one change
+  per line. The Plugins page shows the notes of every version from the one it
+  offers down to the installed one, next to its update button.
+- `uses` lists the service methods the plugin calls, as in the manifest. The
+  setup wizard then chooses a plugin that offers them, and sets that one up
+  first.
+- `recommended = true` marks a plugin the Plugins page suggests, and the setup
+  wizard starts with it chosen. Innkeeper does both only for the `official`
+  source. When a category recommends several plugins with the same
+  capabilities, such as two apps, the wizard chooses none of them and asks the
+  owner to pick.
 - `os` and `arch` use Go's names, such as `linux` and `arm64`.
 - `url` may be relative to the index. An `https://` index must point at
   `https://` tarballs, and a `file://` index at local files.
 - The tarball holds `plugin.toml` and the files it needs, at the top level.
   It may contain only regular files and folders, no links. Its manifest's
-  `name`, `version`, and `protocol` must match the index entry.
+  `name`, `version`, `protocol`, and `protocol_version` must match the index
+  entry.
 - Innkeeper refuses a tarball whose sha256 doesn't match the index. That
   catches a corrupted or swapped download, but whoever controls the index
   controls what installs.

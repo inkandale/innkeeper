@@ -361,6 +361,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/cards/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move cards to another library
+         * @description Moves the cards ids, with every variant below them, to library. A moved card whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.
+         */
+        post: operations["move-cards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cards/move/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview moving cards to another library
+         * @description What a move would change, changing nothing. Moves the cards ids, with every variant below them, to library. A moved card whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.
+         */
+        post: operations["preview-move-cards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cards/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete the cards a query matches, for good
+         * @description Queues a job that deletes the matching cards with their history, sources, and collection places. This can't be undone. A card pushed to an app loses its link; the app's copy stays, so archive with unpublish first to remove it. Lorebooks stay. The next blob cleanup removes images nothing else uses.
+         */
+        post: operations["purge-cards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cards/search": {
         parameters: {
             query?: never;
@@ -456,7 +516,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/cards/{id}/catalog-matches": {
+    "/cards/{id}/duplicates": {
         parameters: {
             query?: never;
             header?: never;
@@ -464,10 +524,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Find a card in the catalogs
-         * @description Asks every catalog that finds similar items for the same content, near-identical text, or a similar avatar.
+         * Find likely duplicates
+         * @description Same content, near-identical text, or a similar avatar; closest first.
          */
-        get: operations["find-card-in-catalogs"];
+        get: operations["list-duplicate-cards"];
         put?: never;
         post?: never;
         delete?: never;
@@ -508,6 +568,26 @@ export interface paths {
          * @description Linked lorebooks are embedded as data.character_book. Formats other than json need a codec plugin instance that writes them.
          */
         get: operations["export-card"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cards/{id}/in-other-libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find a card in other libraries
+         * @description Up to 50 cards in other libraries with the same content, near-identical text, or a similar avatar; closest first.
+         */
+        get: operations["list-card-in-other-libraries"];
         put?: never;
         post?: never;
         delete?: never;
@@ -566,6 +646,26 @@ export interface paths {
          * @description Reads the app's copy and lists the fields the push would change there, the fields it would drop, and whether it would make another copy.
          */
         get: operations["preview-push-card"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cards/{id}/related": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find related cards
+         * @description Cards linked to this one: by the same creator, a shared lorebook, or a shared collection. Leaves out this card's variants and archived cards.
+         */
+        get: operations["list-related-cards"];
         put?: never;
         post?: never;
         delete?: never;
@@ -656,8 +756,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Find likely duplicates
-         * @description Same content, near-identical text, or a similar avatar; closest first.
+         * Find similar cards
+         * @description Cards that read like this one, closest first: by meaning when a vector source is set, else by shared tags. Leaves out exact copies, this card's variants, and archived cards.
          */
         get: operations["list-similar-cards"];
         put?: never;
@@ -739,7 +839,7 @@ export interface paths {
         get?: never;
         /**
          * Make a card a variant of another
-         * @description Makes no revision. A link that would make it its own ancestor returns 409.
+         * @description Makes no revision. A link that would make it its own ancestor returns 409; one to another library, 400.
          */
         put: operations["set-card-variant-of"];
         post?: never;
@@ -764,7 +864,7 @@ export interface paths {
         put?: never;
         /**
          * Make a variant of a card
-         * @description Copies the head revision, and a card's collections and lorebook links, into a new card that is a variant of this one. Sources and bindings aren't copied.
+         * @description Copies the head revision, and a card's collections and lorebook links, into a new card that is a variant of this one. Sources and bindings aren't copied; the new one gets a source of kind innkeeper whose ref is this one's ID. Forked into another library, it isn't a variant and gets no collections.
          */
         post: operations["fork-card"];
         delete?: never;
@@ -782,31 +882,11 @@ export interface paths {
         };
         /**
          * List catalogs
-         * @description Every instance of a catalog plugin, with its description and newest ingest job.
+         * @description Every working instance of a catalog plugin, with its description. Instances that are broken, or whose plugin doesn't answer, are left out.
          */
         get: operations["list-catalogs"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/catalogs/{id}/ingest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Ingest a catalog's source
-         * @description Queues a catalog.ingest job. Returns 409 while an earlier ingest of the catalog is unfinished.
-         */
-        post: operations["start-catalog-ingest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -827,26 +907,6 @@ export interface paths {
         get: operations["get-catalog-item"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/catalogs/{id}/items/{item}/adopt": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Adopt a catalog item into the library
-         * @description Copies one version in as a new card or lorebook; a card's character_book becomes a linked lorebook. Returns 201 with the new entry, or 200 with the one an earlier adopt of the same version made.
-         */
-        post: operations["adopt-catalog-item"];
         delete?: never;
         options?: never;
         head?: never;
@@ -880,10 +940,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List collections with card counts */
+        /** List a library's collections with card counts */
         get: operations["list-collections"];
         put?: never;
-        /** Create a collection */
+        /**
+         * Create a collection
+         * @description Names are unique within a library.
+         */
         post: operations["create-collection"];
         delete?: never;
         options?: never;
@@ -920,7 +983,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Add a card to a collection */
+        /**
+         * Add a card to a collection
+         * @description The card must be in the collection's library.
+         */
         put: operations["add-to-collection"];
         post?: never;
         /** Remove a card from a collection */
@@ -938,8 +1004,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the score instance's enrichment keys
-         * @description The keys the score instance's plugin declares: those that enrichment filters and sort can use. The grid key comes first, then the rest by label.
+         * List enrichment keys
+         * @description The scorers, the browsable keys merged across instances, and the keys each enabled enrich instance's plugin declares: those that enrichment filters and sort can use, naming the instance.
          */
         get: operations["list-enrichment-keys"];
         put?: never;
@@ -1075,7 +1141,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a plugin instance
-         * @description Its jobs stay, and logins through it end.
+         * @description Its jobs stay, logins through it end, and the saved searches its plugin shipped go, with their rules, which give back what they did.
          */
         delete: operations["delete-instance"];
         options?: never;
@@ -1158,7 +1224,7 @@ export interface paths {
         put?: never;
         /**
          * Check that a plugin instance works
-         * @description Starts the plugin, even when the instance is broken; a pull target also lists the app's cards. A failed start marks the instance broken, and a good one clears that. An app error is reported but doesn't mark it broken.
+         * @description Starts the plugin, even when the instance is broken; a target that pushes and pulls also lists the app's cards. A failed start marks the instance broken, and a good one clears that. An app error is reported but doesn't mark it broken.
          */
         post: operations["check-instance"];
         delete?: never;
@@ -1456,6 +1522,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instances/{id}/ui/call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Call a plugin panel's backend
+         * @description Server-sent events: an event per ui.event the plugin sends, then one result or error.
+         */
+        post: operations["call-plugin-ui"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs": {
         parameters: {
             query?: never;
@@ -1533,6 +1619,138 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/jobs/{id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a job's log
+         * @description Oldest first: what the worker and the job's plugin logged while it ran. A job keeps its last 1000 lines.
+         */
+        get: operations["list-job-logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a failed job
+         * @description Queues a failed job again with all its attempts. An import picks up from its last checkpoint. A bulk job, its children, and a maintenance run can't be retried this way.
+         */
+        post: operations["retry-job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List libraries
+         * @description Oldest first, with how many cards and lorebooks each holds, archived ones included.
+         */
+        get: operations["list-libraries"];
+        put?: never;
+        /**
+         * Create a library
+         * @description A taken name returns 409.
+         */
+        post: operations["create-library"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/libraries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a library with its cards and lorebooks
+         * @description Queues a job that deletes the library's cards and lorebooks, with their history, bindings, and sources, then its collections and the library. This can't be undone. confirm must be the library's name. Library 1 can't be deleted. The next blob cleanup removes images nothing else uses.
+         */
+        delete: operations["delete-library"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename a library
+         * @description A taken name returns 409.
+         */
+        patch: operations["rename-library"];
+        trace?: never;
+    };
+    "/libraries/{id}/hide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive a library's duplicates and apply its rules
+         * @description Queues a job that archives, by the library's settings, every duplicate but the one duplicate_keep picks, applies the rules that cover the library, and records why. Cards it archived on an earlier run that are no longer duplicates or no longer match their rule are unarchived. Cards the owner archived are left alone. Its progress counts each.
+         */
+        post: operations["hide-cards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/libraries/{id}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a library's settings
+         * @description Each setting's value in this library, the core's default, and whether the library overrides it.
+         */
+        get: operations["get-library-settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change a library's settings
+         * @description Overrides a setting for this library; null follows the default again. Settings left out don't change.
+         */
+        patch: operations["update-library-settings"];
+        trace?: never;
+    };
     "/lorebooks": {
         parameters: {
             query?: never;
@@ -1544,6 +1762,46 @@ export interface paths {
         put?: never;
         /** Create a lorebook */
         post: operations["create-lorebook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lorebooks/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move lorebooks to another library
+         * @description Moves the lorebooks ids, with every variant below them, to library. A moved lorebook whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.
+         */
+        post: operations["move-lorebooks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lorebooks/move/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview moving lorebooks to another library
+         * @description What a move would change, changing nothing. Moves the lorebooks ids, with every variant below them, to library. A moved lorebook whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay.
+         */
+        post: operations["preview-move-lorebooks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1645,7 +1903,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/lorebooks/{id}/catalog-matches": {
+    "/lorebooks/{id}/in-other-libraries": {
         parameters: {
             query?: never;
             header?: never;
@@ -1653,10 +1911,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Find a lorebook in the catalogs
-         * @description Asks every catalog that finds similar items for the same content, near-identical text, or a similar avatar.
+         * Find a lorebook in other libraries
+         * @description Up to 50 lorebooks in other libraries with the same content, near-identical text, or a similar avatar; closest first.
          */
-        get: operations["find-lorebook-in-catalogs"];
+        get: operations["list-lorebook-in-other-libraries"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1850,7 +2108,7 @@ export interface paths {
         get?: never;
         /**
          * Make a lorebook a variant of another
-         * @description Makes no revision. A link that would make it its own ancestor returns 409.
+         * @description Makes no revision. A link that would make it its own ancestor returns 409; one to another library, 400.
          */
         put: operations["set-lorebook-variant-of"];
         post?: never;
@@ -1875,9 +2133,46 @@ export interface paths {
         put?: never;
         /**
          * Make a variant of a lorebook
-         * @description Copies the head revision, and a card's collections and lorebook links, into a new lorebook that is a variant of this one. Sources and bindings aren't copied.
+         * @description Copies the head revision, and a card's collections and lorebook links, into a new lorebook that is a variant of this one. Sources and bindings aren't copied; the new one gets a source of kind innkeeper whose ref is this one's ID. Forked into another library, it isn't a variant and gets no collections.
          */
         post: operations["fork-lorebook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview the database cleanups */
+        get: operations["preview-maintenance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a database cleanup
+         * @description Queues the cleanup. While one is queued or running, returns it instead. Trim, stale vectors, and purge can't be undone.
+         */
+        post: operations["run-maintenance"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2011,7 +2306,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an uninstalled plugin's data
-         * @description Deletes the plugin's instances, database schema, and role. This can't be undone.
+         * @description Deletes the plugin's instances, database schema, and role, and the saved searches it shipped with their rules, which give back what they did. This can't be undone.
          */
         delete: operations["remove-plugin-data"];
         options?: never;
@@ -2030,7 +2325,7 @@ export interface paths {
         put?: never;
         /**
          * Install or update a plugin
-         * @description Installs a version from a source and makes it current. Running jobs finish on the old version. Installing the previous version rolls back without a download.
+         * @description Installs a version from a source and makes it current. Running jobs finish on the old version. Installing the previous version rolls back without a download. A plugin that allows one instance and needs no setup gets its instance.
          */
         post: operations["install-plugin"];
         delete?: never;
@@ -2193,6 +2488,121 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List rules
+         * @description Oldest first, each with how many cards it has archived or collected in each library.
+         */
+        get: operations["list-rules"];
+        put?: never;
+        /**
+         * Add a rule
+         * @description It starts disabled. Preview it with POST /rules/preview, then enable it with PUT.
+         */
+        post: operations["create-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a rule
+         * @description Returns, for each library the rule would cover or covers now, how many cards it would archive, collect, or push and how many it would give back, with a page of each. Changes nothing. An archive count leaves out cards another archive rule or an earlier duplicate run already holds; duplicates the hide job hasn't found yet aren't predicted. With filter, it previews that filter instead of the saved search's.
+         */
+        post: operations["preview-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a rule */
+        get: operations["get-rule"];
+        /**
+         * Change a rule
+         * @description Replaces the rule. Its action, collection, and instance can't change. The hide job reruns in every library it covered or covers, applying it and giving back the cards it no longer matches. A push rule that's on instead queues a sync of its instance, which pushes the cards it matches. A card it no longer matches keeps its copy. A block rule that's on refuses every push of a card it matches to its instance.
+         */
+        put: operations["update-rule"];
+        post?: never;
+        /**
+         * Delete a rule
+         * @description Gives back what it did: its archived cards come back, and the cards it collected leave the collection. The copies a push rule pushed stay in their app.
+         */
+        delete: operations["delete-rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/saved-searches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List saved searches
+         * @description By name, each with how many cards it matches in the library.
+         */
+        get: operations["list-saved-searches"];
+        put?: never;
+        /**
+         * Save a search
+         * @description The filter is checked as search checks it.
+         */
+        post: operations["create-saved-search"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/saved-searches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a saved search */
+        get: operations["get-saved-search"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a saved search
+         * @description Refused with 409, naming them, while rules use it.
+         */
+        delete: operations["delete-saved-search"];
+        options?: never;
+        head?: never;
+        /** Change a saved search */
+        patch: operations["update-saved-search"];
+        trace?: never;
+    };
     "/scans": {
         parameters: {
             query?: never;
@@ -2286,8 +2696,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Check every site source for updates
-         * @description Follows each card's and lorebook's site sources and reads them back. With autosync on for a binding, takes an update that merges without conflicts. Returns the check already queued or running, if there is one.
+         * Check a library's site sources for updates
+         * @description Follows the site sources of each card and lorebook in the library and reads them back. With autosync on for a binding, takes an update that merges without conflicts. Returns the check already queued or running, if there is one, even for another library.
          */
         post: operations["start-source-check"];
         delete?: never;
@@ -2310,6 +2720,26 @@ export interface paths {
         get: operations["list-changes"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sync/gone/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the notice of sources found gone from their sites
+         * @description Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.
+         */
+        post: operations["dismiss-gone-sources"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2343,7 +2773,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List tags with card counts */
+        /** List a library's tags with card counts */
         get: operations["list-tags"];
         put?: never;
         post?: never;
@@ -2422,8 +2852,8 @@ export interface components {
             /** Format: int64 */
             source_id?: number;
             /** @enum {string} */
-            state: "differs" | "both_changed" | "ahead" | "missing" | "error" | "new" | "update";
-            suggested?: components["schemas"]["Option"];
+            state: "differs" | "both_changed" | "remote_changed" | "ahead" | "missing" | "error" | "new" | "update";
+            suggested?: components["schemas"]["ResolveOption"];
         };
         ArchiveInBody: {
             /**
@@ -2503,6 +2933,7 @@ export interface components {
             created_at: string;
             /** Format: int64 */
             id: number;
+            imported: boolean;
             /** Format: int64 */
             instance_id: number;
             last_push: components["schemas"]["Push"];
@@ -2545,6 +2976,25 @@ export interface components {
             size: number;
             store: string;
         };
+        BrowseKey: {
+            /** @description Whether the filter sidebar and sort menu list this key. */
+            browse?: boolean;
+            /** @description Whether the library grid shows this key. */
+            grid?: boolean;
+            /**
+             * Format: int64
+             * @description Set when the key isn't merged, as plugins declare it with different types: a filter, sort, or facet on it then names this instance.
+             */
+            instance?: number;
+            /** @description The enrich instances the key reads, highest priority first. */
+            instances: number[] | null;
+            key: string;
+            label: string;
+            range?: number[] | null;
+            /** @description The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other. */
+            section?: string;
+            type: string;
+        };
         BulkInBody: {
             /**
              * Format: uri
@@ -2582,6 +3032,8 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             ahead: number;
+            /** Format: int64 */
+            blocked: number;
             /** Format: int64 */
             cant_check: number;
             confirm: string;
@@ -2646,7 +3098,7 @@ export interface components {
         CatalogFilter: {
             label: string;
             name: string;
-            options?: components["schemas"]["CatalogOption"][] | null;
+            options?: components["schemas"]["Option"][] | null;
             type: string;
         };
         CatalogGetResult: {
@@ -2684,10 +3136,8 @@ export interface components {
         };
         CatalogInfo: {
             filters: components["schemas"]["CatalogFilter"][] | null;
-            ingest: boolean;
             kinds: string[] | null;
-            similar: boolean;
-            sorts: components["schemas"]["CatalogOption"][] | null;
+            sorts: components["schemas"]["Option"][] | null;
         };
         CatalogItem: {
             author?: string;
@@ -2700,37 +3150,11 @@ export interface components {
             tags?: string[] | null;
             thumbnail?: string;
         };
-        CatalogMatch: {
-            catalog: string;
-            /** Format: int64 */
-            catalog_id: number;
-            items: components["schemas"]["CatalogItem"][] | null;
-        };
-        CatalogMatches: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/schemas/CatalogMatches.json
-             */
-            readonly $schema?: string;
-            /** @description One per catalog with matches */
-            matches: components["schemas"]["CatalogMatch"][] | null;
-            /** @description Catalogs that didn't answer, which may hold more matches */
-            unreachable: components["schemas"]["CatalogRef"][] | null;
-        };
-        CatalogOption: {
-            label: string;
-            value: string;
-        };
         CatalogOut: {
-            /** @description Why the catalog couldn't describe itself */
-            error?: string;
             /** Format: int64 */
             id: number;
-            /** @description The catalog's kinds, filters, and sorts, and whether it ingests and finds similar items */
-            info?: components["schemas"]["CatalogInfo"];
-            /** @description The newest catalog.ingest job */
-            last_ingest?: components["schemas"]["JobOut"];
+            /** @description The catalog's kinds, filters, and sorts */
+            info: components["schemas"]["CatalogInfo"];
             name: string;
             plugin: string;
         };
@@ -2739,18 +3163,21 @@ export interface components {
             category?: string;
             description: string;
             name: string;
+            /** @description Capabilities the plugin needs another plugin to offer, such as ai */
+            needs?: string[] | null;
+            /** @description The newest version, when this Innkeeper can't run it */
+            newer?: components["schemas"]["NewerVersionOut"];
+            notes?: {
+                [key: string]: string;
+            };
             /** Format: int64 */
             protocol: number;
+            protocol_version?: string;
             recommended?: boolean;
             released?: string;
+            title?: string;
             version: string;
             versions: string[] | null;
-        };
-        CatalogRef: {
-            error: string;
-            /** Format: int64 */
-            id: number;
-            name: string;
         };
         CatalogResults: {
             /**
@@ -2786,6 +3213,8 @@ export interface components {
             apps: components["schemas"]["AppChange"][] | null;
             /** Format: int64 */
             card_id?: number;
+            /** @enum {string} */
+            kind: "card" | "lorebook";
             /** Format: int64 */
             lorebook_id?: number;
             name: string;
@@ -2802,6 +3231,7 @@ export interface components {
                     [key: string]: number;
                 };
             };
+            gone: components["schemas"]["GoneSource"][] | null;
             rows: components["schemas"]["ChangeRow"][] | null;
         };
         CheckResult: {
@@ -2844,6 +3274,8 @@ export interface components {
             description: string;
             /** Format: int64 */
             id: number;
+            /** Format: int64 */
+            library_id: number;
             name: string;
         };
         CollectionCount: {
@@ -2900,6 +3332,11 @@ export interface components {
              */
             readonly $schema?: string;
             description?: string;
+            /**
+             * Format: int64
+             * @description The library its cards come from; default 1
+             */
+            library?: number;
             name: string;
         };
         CreateEntityInBody: {
@@ -2913,6 +3350,11 @@ export interface components {
             avatar?: string;
             /** @description The CCv3 data object. A card's may not contain character_book; link a lorebook instead. */
             data: unknown;
+            /**
+             * Format: int64
+             * @description The library to create it in; default 1
+             */
+            library?: number;
             message?: string;
             /** @description Default: made from data.name */
             slug?: string;
@@ -2936,9 +3378,10 @@ export interface components {
             default_bases?: {
                 [key: string]: unknown;
             };
-            /** @description Lets an action plugin read the library while it runs an action that asks to. */
-            library_access?: boolean;
-            name: string;
+            /** @description Permissions to give the instance, from its plugin's permissions. */
+            grants?: string[] | null;
+            /** @description Tells it apart from the plugin's other instances. A plugin may have one instance without a name; a singleton's is always without one. */
+            name?: string;
             /** @description For a login provider: the subject that logs in as the owner. */
             owner_subject?: string;
             plugin: string;
@@ -2946,6 +3389,18 @@ export interface components {
             secrets?: {
                 [key: string]: string;
             };
+        };
+        CreateSavedSearchInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/CreateSavedSearchInBody.json
+             */
+            readonly $schema?: string;
+            filter: components["schemas"]["Filter"];
+            name: string;
+            /** @description The sort to open it with, as search takes it. */
+            sort?: string;
         };
         CreateTokenInBody: {
             /**
@@ -2991,6 +3446,44 @@ export interface components {
             /** @description JSON pointers of overrides whose default changed after they were saved. */
             updated: string[] | null;
         };
+        DeleteLibraryInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/DeleteLibraryInBody.json
+             */
+            readonly $schema?: string;
+            /** @description The library's exact name */
+            confirm: string;
+        };
+        DiscoveredCard: {
+            /** @description The head revision's avatar blob, if it has one. */
+            avatar?: string;
+            /** Format: int64 */
+            card_id: number;
+            /** Format: int64 */
+            library_id: number;
+            name: string;
+            /**
+             * Format: double
+             * @description How alike, 0 to 1; similar cards only.
+             */
+            score?: number;
+            tags: string[] | null;
+        };
+        DismissGoneInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/DismissGoneInBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: date-time
+             * @description The newest gone_at the owner saw
+             */
+            before: string;
+        };
         DismissInBody: {
             /**
              * Format: uri
@@ -3001,12 +3494,25 @@ export interface components {
             /** @description The app_hash of the change the owner saw, from the binding or the changes queue. If the site's data changed since (an avatar change alone does not count), the dismiss is refused with 409 and a fresh comparison. */
             app_hash: string;
         };
+        EnrichmentInstance: {
+            /** Format: int64 */
+            id: number;
+            /** @description The grid key first, then the rest by label. */
+            keys: components["schemas"]["EnrichmentKey"][] | null;
+            label: string;
+            /** @description Whether the instance has stored a value for any card */
+            scored: boolean;
+        };
         EnrichmentKey: {
+            /** @description Whether the filter sidebar and sort menu list this key. */
+            browse?: boolean;
             /** @description Whether the library grid shows this key. */
             grid?: boolean;
             key: string;
             label: string;
             range?: number[] | null;
+            /** @description The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other. */
+            section?: string;
             type: string;
         };
         EnrichmentKeysOutBody: {
@@ -3016,21 +3522,27 @@ export interface components {
              * @example /api/schemas/EnrichmentKeysOutBody.json
              */
             readonly $schema?: string;
-            /**
-             * Format: int64
-             * @description The score instance, or null when there is none.
-             */
-            instance_id: number | null;
-            keys: components["schemas"]["EnrichmentKey"][] | null;
+            /** @description The filter sidebar's and sort menu's keys: each browsable key, merged across the instances that declare it with one type, labeled as the highest-priority one declares it. */
+            browse: components["schemas"]["BrowseKey"][] | null;
+            /** @description Each enabled enrich instance, with the keys its plugin declares. */
+            instances: components["schemas"]["EnrichmentInstance"][] | null;
+            /** @description The grid keys a card's grid score reads, highest priority first. */
+            scorers: components["schemas"]["Scorer"][] | null;
         };
         EnrichmentOut: {
+            /** @description Whether the filter sidebar and sort menu list this key. */
+            browse?: boolean;
             /** @description Whether the library grid shows this key. */
             grid?: boolean;
             label: string;
             range?: number[] | null;
+            /** @description The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other. */
+            section?: string;
             type: string;
         };
         EnrichmentValue: {
+            /** @description Whether the filter sidebar and sort menu list this key. */
+            browse?: boolean;
             /** Format: date-time */
             created_at: string;
             /** @description Whether this is the newest value of its key from its instance. */
@@ -3047,6 +3559,8 @@ export interface components {
             range?: number[] | null;
             /** Format: int64 */
             revision_id: number;
+            /** @description The filter sidebar section a browsable key sits under: score, popularity, kind, warnings, or problems. Empty for Other. */
+            section?: string;
             /** @description Whether the value is about a revision that is no longer the card's head. */
             stale: boolean;
             type: string;
@@ -3061,6 +3575,8 @@ export interface components {
             readonly $schema?: string;
             /** Format: date-time */
             archived_at?: string;
+            /** @description Why the hide job archived it: duplicate, or rule:<id> for an archive rule. */
+            archived_reason?: string;
             /** @description Lorebooks only: IDs of linked cards */
             cards?: number[] | null;
             /** @description Cards only: IDs of the collections it's in */
@@ -3069,6 +3585,11 @@ export interface components {
             created_at: string;
             /** Format: int64 */
             id: number;
+            /**
+             * Format: int64
+             * @description The library it belongs to
+             */
+            library_id: number;
             /** @description Cards only: IDs of linked lorebooks */
             lorebooks?: number[] | null;
             provenance: string;
@@ -3145,8 +3666,15 @@ export interface components {
             type: string;
         };
         Facets: {
+            /** @description The counts come from a sample of the matches, scaled up; rare values may be missing. */
+            approximate?: boolean;
             collections?: components["schemas"]["CollectionCount"][] | null;
+            /** @description By key: each text value, or each item of a list value, and how many matching cards have it. Most common first, at most 100. */
+            enrichments?: {
+                [key: string]: components["schemas"]["ValueCount"][] | null;
+            };
             sources?: components["schemas"]["SourceCount"][] | null;
+            states?: components["schemas"]["StateCount"][] | null;
             /** @description Most used first. */
             tags?: components["schemas"]["TagCount"][] | null;
             targets?: components["schemas"]["TargetCount"][] | null;
@@ -3171,6 +3699,8 @@ export interface components {
              * @description Is in this collection.
              */
             collection?: number;
+            /** @description Creator is this, in any case, ignoring spaces around it. Cards only. */
+            creator?: string;
             /** @description Has a current value for this enrichment key from the score instance. With gte and lte, a number in that range; with missing, no value. Cards only. */
             enrichment?: string;
             /**
@@ -3180,6 +3710,18 @@ export interface components {
             gte?: number;
             /** @description Is one of these cards. */
             ids?: number[] | null;
+            /**
+             * Format: int64
+             * @description With enrichment: the enrich instance whose value to read. Without it, enrichment must name a browsable key, and reads the value of the highest-priority instance that declares it and has one.
+             */
+            instance?: number;
+            /** @description With enrichment: the value is this text, or a list holding it. */
+            is?: string;
+            /**
+             * Format: int64
+             * @description Is linked to this lorebook. Cards only.
+             */
+            lorebook?: number;
             /**
              * Format: double
              * @description With enrichment: the value is at most this.
@@ -3191,7 +3733,9 @@ export interface components {
             name?: string;
             not?: components["schemas"]["Filter"];
             or?: components["schemas"]["Filter"][] | null;
-            /** @description Has a source, by kind and ref, that another card or lorebook of the same kind also has. */
+            /** @description With enrichment: true matches cards whose current value is from an older enrich_version than its plugin's, so a run without rescore would score them again. */
+            outdated?: boolean;
+            /** @description Has a source, by kind and ref, that another card or lorebook of the same kind also has. A fork's link to its original doesn't count. */
             shares_source?: boolean;
             /** @description Has a source of this kind, such as chub. */
             source?: string;
@@ -3213,10 +3757,25 @@ export interface components {
              */
             readonly $schema?: string;
             /**
+             * Format: int64
+             * @description The library to create it in; default the original's
+             */
+            library?: number;
+            /**
              * @default ui
              * @enum {string}
              */
             source: "ui" | "mcp";
+        };
+        GoneSource: {
+            /** Format: date-time */
+            gone_at: string;
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            kind: "card" | "lorebook";
+            name: string;
+            url?: string;
         };
         Grant: {
             client_name: string;
@@ -3234,6 +3793,8 @@ export interface components {
             distance: number;
             /** Format: int64 */
             id: number;
+            /** Format: int64 */
+            library_id: number;
             /** @enum {string} */
             reason: "content" | "text" | "avatar";
         };
@@ -3251,12 +3812,9 @@ export interface components {
         Hit: {
             /** Format: date-time */
             archived_at?: string;
+            archived_reason?: string;
             /** @description Lorebooks with include cards: IDs of linked cards. */
             cards?: number[] | null;
-            /** @description With include enrichments: the score instance's current value of each key. */
-            enrichments?: {
-                [key: string]: components["schemas"]["HitEnrichment"];
-            };
             /**
              * Format: int64
              * @description Lorebooks only: how many entries it has.
@@ -3272,12 +3830,19 @@ export interface components {
             lorebooks?: number[] | null;
             /** Format: int64 */
             revision_id: number;
+            /** @description With include score: the card's grid score, from the highest-priority scorer that has one. */
+            score?: components["schemas"]["HitScore"];
+            /** @description With include score: each scorer's current value, highest priority first; scorers without one are left out. */
+            scores?: components["schemas"]["HitScore"][] | null;
             slug: string;
             tags?: string[] | null;
             /** @description With include targets: how the card stands on each target it's pushed to. */
             targets?: components["schemas"]["TargetState"][] | null;
         };
-        HitEnrichment: {
+        HitScore: {
+            /** Format: int64 */
+            instance: number;
+            key: string;
             /** @description Whether the value is about an older revision than the head. */
             stale: boolean;
             value: unknown;
@@ -3303,6 +3868,11 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             instance_id: number;
+            /**
+             * Format: int64
+             * @description The library to import into; default 1
+             */
+            library?: number;
             /** @description The import plugin's settings, such as a folder path. */
             params?: unknown;
         };
@@ -3341,13 +3911,22 @@ export interface components {
             };
             /** Format: date-time */
             created_at: string;
+            disabled: boolean;
+            enrich_on_change: boolean;
+            /** Format: date-time */
+            enrich_on_change_since: string;
+            grants: string[] | null;
             /** Format: int64 */
             id: number;
-            library_access: boolean;
-            name: string;
+            label: string;
+            name?: string;
             owner_subject?: string;
             plugin: string;
             secrets: string[] | null;
+            /** @enum {string} */
+            status: "ready" | "needs_setup" | "broken" | "disabled";
+            /** Format: int64 */
+            sync_library: number;
             /** Format: date-time */
             updated_at: string;
         };
@@ -3366,12 +3945,22 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             attempts: number;
+            /**
+             * Format: int64
+             * @description Cards the job changed in the library or an app, across every attempt; a bulk job's sums its children's.
+             */
+            cards_changed: number;
             /** @description A bulk job's children, counted by status. Get-job, cancel-job, watch-job, and list-jobs fill it. */
             children?: {
                 [key: string]: number;
             };
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Milliseconds from started_at to finished_at, once the job finishes.
+             */
+            duration_ms?: number;
             error?: string;
             /** Format: date-time */
             finished_at?: string;
@@ -3380,6 +3969,8 @@ export interface components {
             /** Format: int64 */
             instance_id?: number;
             kind: string;
+            /** @description The kind in words, such as Push to app; a bulk job's names its action. An unknown kind's label is the kind. */
+            label: string;
             /** Format: int64 */
             max_attempts: number;
             /** @description A bulk job's finished children, counted by outcome, such as a resolve's action, stale, conflict, or failed. Only get-job, cancel-job, and watch-job fill it. */
@@ -3389,12 +3980,106 @@ export interface components {
             /** Format: int64 */
             parent_id?: number;
             payload: unknown;
-            /** @description An import's has done, total, message, imported, skipped, failed, and errors. A catalog ingest's has done, total, and message, and once finished, added, updated, removed, and skipped. A running reconcile's has done and total; a finished one's is the snapshot, cut to totals in job lists and streams. An action run's has message, done, and total, and once finished, result, which job lists and streams leave out. An enrich run's has message, done, failed, total, and warnings. */
+            /** @description An import's has done, total, message, imported, skipped, failed, and errors. A running reconcile's has done and total; a finished one's is the snapshot, cut to totals in job lists and streams. An action run's has message, done, and total, and once finished, result, which job lists and streams leave out. An enrich run's has message, done, failed, total, and warnings. */
             progress: unknown;
             /** Format: date-time */
             run_after: string;
+            /**
+             * Format: date-time
+             * @description When the first attempt started; a bulk job's is its earliest child's. A manual retry clears it.
+             */
+            started_at?: string;
             /** @enum {string} */
             status: "queued" | "running" | "waiting" | "succeeded" | "failed";
+            /**
+             * @description What started the job: a person, the worker's schedule, or another job, such as a sync's pushes.
+             * @enum {string}
+             */
+            trigger: "manual" | "scheduled" | "automatic";
+        };
+        LibraryNameInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/LibraryNameInBody.json
+             */
+            readonly $schema?: string;
+            name: string;
+        };
+        LibrarySettingOutInt: {
+            /**
+             * Format: int64
+             * @description The core's value, which a library without an override follows.
+             */
+            default: number | null;
+            overridden: boolean;
+            /**
+             * Format: int64
+             * @description What the library uses: its override, or the default.
+             */
+            value: number | null;
+        };
+        LibrarySettingOutInt64: {
+            /**
+             * Format: int64
+             * @description The core's value, which a library without an override follows.
+             */
+            default: number | null;
+            overridden: boolean;
+            /**
+             * Format: int64
+             * @description What the library uses: its override, or the default.
+             */
+            value: number | null;
+        };
+        LibrarySettingOutString: {
+            /** @description The core's value, which a library without an override follows. */
+            default: string | null;
+            overridden: boolean;
+            /** @description What the library uses: its override, or the default. */
+            value: string | null;
+        };
+        LibrarySettings: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/LibrarySettings.json
+             */
+            readonly $schema?: string;
+            /** @description For near duplicates, the ai instance that confirms each pair is the same card, or null for distance alone. */
+            duplicate_decide: components["schemas"]["LibrarySettingOutInt64"];
+            /** @description For near duplicates, the most bits two cards' text or avatar hashes may differ by. */
+            duplicate_distance: components["schemas"]["LibrarySettingOutInt"];
+            /** @description The duplicate hiding keeps: the best score, the oldest, or the newest. */
+            duplicate_keep: components["schemas"]["LibrarySettingOutString"];
+            /** @description Hiding archives duplicates: off, exact (the same content), or near (text, or the avatar of a card with the same name, within duplicate_distance bits). When not off, an import that changes cards runs hiding. */
+            duplicates: components["schemas"]["LibrarySettingOutString"];
+        };
+        LibrarySummary: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/LibrarySummary.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            cards: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            lorebooks: number;
+            name: string;
+        };
+        LogLine: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            level: "info" | "warn" | "error";
+            message: string;
         };
         MCPCallResult: {
             /**
@@ -3409,6 +4094,68 @@ export interface components {
         MCPContent: {
             text: string;
             type: string;
+        };
+        MaintenancePreview: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/MaintenancePreview.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            database_bytes: number;
+            /** Format: int64 */
+            failures: number;
+            history: components["schemas"]["MaintenancePreviewHistoryStruct"];
+            /** @description The five largest tables. */
+            largest: components["schemas"]["Table"][] | null;
+            /**
+             * Format: date-time
+             * @description When the last backup job succeeded, if any has.
+             */
+            last_backup?: string;
+            purge: components["schemas"]["MaintenancePreviewPurgeStruct"];
+            vectors: components["schemas"]["MaintenancePreviewVectorsStruct"];
+        };
+        MaintenancePreviewHistoryStruct: {
+            /** Format: int64 */
+            rows: number;
+            /**
+             * Format: int64
+             * @description Rows trim would delete for keep.
+             */
+            trimmable: number;
+        };
+        MaintenancePreviewPurgeStruct: {
+            /** Format: int64 */
+            cards: number;
+            /** Format: int64 */
+            lorebooks: number;
+        };
+        MaintenancePreviewVectorsStruct: {
+            available: boolean;
+            /** Format: int64 */
+            rows: number;
+        };
+        MaintenanceRunInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/MaintenanceRunInBody.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            action: "trim-history" | "stale-vectors" | "clear-failures" | "vacuum" | "purge";
+            /**
+             * Format: int64
+             * @default 30
+             */
+            days: number;
+            /**
+             * Format: int64
+             * @default 3
+             */
+            keep: number;
         };
         Match: {
             /** Format: int64 */
@@ -3427,12 +4174,55 @@ export interface components {
             /** @description What the caller's credentials may do. */
             tier: string;
         };
+        MoveInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/MoveInBody.json
+             */
+            readonly $schema?: string;
+            /** @description The cards or lorebooks to move. Their variants come along. */
+            ids: number[] | null;
+            /**
+             * Format: int64
+             * @description The library to move them to
+             */
+            library: number;
+        };
+        MoveResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/MoveResult.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description How many of the moved are archived.
+             */
+            archived: number;
+            /** @description Target app instances the moved stay bound to. */
+            bound_instances: number[] | null;
+            /**
+             * Format: int64
+             * @description How many collection memberships the moved cards lost.
+             */
+            collection_memberships_dropped: number;
+            /** @description Libraries the moved came from. */
+            from_libraries: number[] | null;
+            /** @description IDs moved, the selection's variants included, ascending. */
+            moved: number[] | null;
+            /** @description Moved IDs that are no longer a variant of anything. */
+            variant_links_cleared: number[] | null;
+        };
+        NewerVersionOut: {
+            /** @description The protocol_version it declares, such as 1.2 */
+            protocol_version: string;
+            version: string;
+        };
         Option: {
-            /** @enum {string} */
-            action: "bind" | "import" | "skip";
-            /** Format: int64 */
-            card_id?: number;
-            why?: string;
+            label?: string;
+            value: string;
         };
         OptionsInBody: {
             /**
@@ -3471,6 +4261,28 @@ export interface components {
              */
             size?: number;
         };
+        PatchLibrarySettingsInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/PatchLibrarySettingsInBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description An ai instance offering ai.decide, which confirms near duplicates.
+             */
+            duplicate_decide?: number | null;
+            /**
+             * Format: int64
+             * @description 0 to 8.
+             */
+            duplicate_distance?: number | null;
+            /** @description best, oldest, or newest. */
+            duplicate_keep?: string | null;
+            /** @description off, exact, or near. */
+            duplicates?: string | null;
+        };
         PatchSettingsInBody: {
             /**
              * Format: uri
@@ -3478,15 +4290,29 @@ export interface components {
              * @example /api/schemas/PatchSettingsInBody.json
              */
             readonly $schema?: string;
-            /** @description true once the owner finishes or skips the setup wizard; false shows it again. */
-            onboarding_done?: boolean;
             /**
              * Format: int64
-             * @description An enrich instance's ID, or null to clear it.
+             * @description An ai instance offering ai.decide, which confirms near duplicates.
              */
-            score_instance?: number | null;
+            duplicate_decide?: number | null;
+            /**
+             * Format: int64
+             * @description 0 to 8.
+             */
+            duplicate_distance?: number | null;
+            /** @description best, oldest, or newest. */
+            duplicate_keep?: string | null;
+            /** @description off, exact, or near. */
+            duplicates?: string | null;
+            /** @description true once the owner finishes or skips the setup wizard; false shows it again. */
+            onboarding_done?: boolean;
             /** @description An installed theme plugin's name, or empty for the default theme. */
             theme?: string;
+            /**
+             * Format: int64
+             * @description An enrich instance that offers vector.query. Null returns to automatic: the only working vector instance is still used, and with several, none is.
+             */
+            vector_instance?: number | null;
         };
         PluginAction: {
             /** @enum {string} */
@@ -3509,10 +4335,18 @@ export interface components {
             /** @description The image ships this plugin, so uninstalling falls back to that copy */
             builtin: boolean;
             capabilities: string[] | null;
+            /** @description The group the Plugins page shows the plugin under */
+            category?: string;
             /** @description JSON Schema for an instance's config */
             config?: {
                 [key: string]: unknown;
             };
+            description?: string;
+            /**
+             * Format: int64
+             * @description For an enrich plugin: the most cards a run takes without confirm
+             */
+            enrich_max_cards?: number;
             enrichments?: {
                 [key: string]: components["schemas"]["EnrichmentOut"];
             };
@@ -3522,7 +4356,17 @@ export interface components {
             icon?: string;
             /** @description What an import plugin takes from the UI: file (params blob and name), url (params url), or both */
             inputs?: string[] | null;
+            /** @description Set when the installed version's manifest doesn't load: why. Nothing runs the plugin, and its status is broken. */
+            load_error?: string;
+            /** @description The owner may create more than one instance */
+            multiple_instances: boolean;
             name: string;
+            /** @description Capabilities the plugin needs another plugin to offer, such as ai */
+            needs?: string[] | null;
+            /** @description Set when this Innkeeper can't run the installed version: the protocol_version it needs. Nothing runs the plugin, and its status is broken. */
+            needs_protocol?: string;
+            /** @description What the owner can grant the plugin's instances */
+            permissions?: string[] | null;
             /** @description Source of the version a rollback returns to */
             previous_source?: string;
             /** @description Version a rollback returns to */
@@ -3538,6 +4382,17 @@ export interface components {
             };
             /** @description Id of the source the plugin was installed from, or builtin */
             source: string;
+            /**
+             * @description Sums up the plugin's instances: broken or needs_setup if any instance is, disabled if every one is, needs_setup with none. A theme is ready.
+             * @enum {string}
+             */
+            status: "ready" | "needs_setup" | "broken" | "disabled";
+            /** @description The name to show: the manifest's title, or name without one */
+            title: string;
+            /** @description The panel's title, such as AI Assistant */
+            ui_title?: string;
+            /** @description The panel's page */
+            ui_url?: string;
             version: string;
         };
         PluginSkill: {
@@ -3585,11 +4440,51 @@ export interface components {
             replaces: boolean;
             stale?: boolean;
         };
+        PreviewList: {
+            /** @description One page, newest first, with name and avatar. */
+            hits: components["schemas"]["Hit"][] | null;
+            /** Format: int64 */
+            total: number;
+        };
+        PreviewRuleInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/PreviewRuleInBody.json
+             */
+            readonly $schema?: string;
+            /** @description Previews this filter in place of the rule's saved search's, so a rule can be previewed before it or its search is saved. saved_search_id may then be 0. */
+            filter?: components["schemas"]["Filter"];
+            /**
+             * Format: int64
+             * @description The rule being edited, so the cards it would give back count. Leave it out for a new rule.
+             */
+            id?: number;
+            /**
+             * Format: int64
+             * @description 1-based page of every list. Default 1.
+             */
+            page?: number;
+            /** @description The rule as it would be saved. It is previewed enabled. */
+            rule: components["schemas"]["RuleSpec"];
+        };
         Provider: {
             /** Format: int64 */
             id: number;
             name: string;
             plugin: string;
+        };
+        PurgeInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/PurgeInBody.json
+             */
+            readonly $schema?: string;
+            /** @description How many cards the query matches, as digits. A count that has changed is refused with the new one. */
+            confirm: string;
+            /** @description Selects the cards, as in POST /cards/search. Paging is ignored. It needs a filter or text. */
+            query: components["schemas"]["Query"];
         };
         Push: {
             /** Format: int64 */
@@ -3626,8 +4521,10 @@ export interface components {
              * @example /api/schemas/Query.json
              */
             readonly $schema?: string;
-            /** @description Counts to return over every match: tags, collections, targets, sources. Lorebooks take targets and sources. */
+            /** @description Counts to return over every match: tags, collections, targets, sources, states (each match once per state it has on any target), or states:<instance>,<instance> for those targets only, or enrichment:<instance>:<key> for the values of a text or list key from that enrich instance, or enrichment:<key> for a browsable key's, each card's from the highest-priority instance that has one. Enrichment counts are keyed by what follows enrichment:. Lorebooks take targets and sources. */
             facets?: string[] | null;
+            /** @description Return only the facets: no hits, total, or next_cursor. */
+            facets_only?: boolean;
             /** @description Card data keys to return per hit, plus avatar. Default: name. */
             fields?: string[] | null;
             filter?: components["schemas"]["Filter"];
@@ -3636,12 +4533,19 @@ export interface components {
              * @enum {string}
              */
             group?: "family";
-            /** @description Extra data per hit: tags, lorebooks, targets, enrichments (the score instance's current values of its score keys and grid key). Lorebooks take cards and targets. */
+            /** @description Extra data per hit: tags, lorebooks, targets, score (the grid score, or under an enrichment sort the value sorted by). Lorebooks take cards and targets. */
             include?: string[] | null;
+            /**
+             * Format: int64
+             * @description The library to search; default 1.
+             */
+            library?: number;
             page?: components["schemas"]["Page"];
-            /** @description Not available yet: needs an embedding enricher. */
+            /** @description Reverses the sort. Cards without the value sorted by stay last. */
+            reverse?: boolean;
+            /** @description Rank cards by meaning instead of matching words. Needs text and a vector source (Settings, Plugins, Vectors from); sorts by relevance only. Cards not embedded yet are left out. */
             semantic?: boolean;
-            /** @description relevance, updated, name, created, or enrichment:<key> for the score instance's value of key, highest first and cards without one last. Default: relevance with text, newest first without. */
+            /** @description relevance, updated, name, created, or enrichment:<instance>:<key> for that enrich instance's value of key, highest first and cards without one last; enrichment:<key>, naming a browsable key, sorts by the value of the highest-priority instance that declares it and has one. Default: relevance with text, newest first without. */
             sort?: string;
             /** @description library, or catalog:<instance id> to also search a catalog by text alone. Default: library. */
             sources?: string[] | null;
@@ -3715,6 +4619,30 @@ export interface components {
             readonly $schema?: string;
             id: string;
         };
+        RelatedCardsOutBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/RelatedCardsOutBody.json
+             */
+            readonly $schema?: string;
+            groups: components["schemas"]["RelatedPage"][] | null;
+        };
+        RelatedPage: {
+            /** @enum {string} */
+            group: "creator" | "lorebook" | "collection";
+            items: components["schemas"]["DiscoveredCard"][] | null;
+            next_cursor?: string;
+        };
+        RenameLibraryInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/RenameLibraryInBody.json
+             */
+            readonly $schema?: string;
+            name: string;
+        };
         Resolution: {
             /**
              * Format: uri
@@ -3755,6 +4683,13 @@ export interface components {
              */
             readonly $schema?: string;
             resolutions: components["schemas"]["Resolution"][] | null;
+        };
+        ResolveOption: {
+            /** @enum {string} */
+            action: "bind" | "import" | "skip";
+            /** Format: int64 */
+            card_id?: number;
+            why?: string;
         };
         ResolveResult: {
             /**
@@ -3832,6 +4767,100 @@ export interface components {
             parent_id?: number;
             source: string;
         };
+        RuleCount: {
+            /** Format: int64 */
+            cards: number;
+            /** Format: int64 */
+            library: number;
+        };
+        RuleItem: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/RuleItem.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Can't change once the rule exists.
+             * @enum {string}
+             */
+            action: "archive" | "collect" | "push" | "block";
+            /** @description How many cards it has archived or collected, by library. */
+            affected: components["schemas"]["RuleCount"][] | null;
+            /** @description Covers every library, including ones made later; otherwise only libraries. */
+            all_libraries: boolean;
+            /**
+             * Format: int64
+             * @description For collect: the collection matching cards are kept in. The rule must cover that collection's library alone. Can't change once the rule exists.
+             */
+            collection_id?: number;
+            /** @description Ignored on create; a new rule starts disabled. */
+            enabled: boolean;
+            /** Format: int64 */
+            id: number;
+            /**
+             * Format: int64
+             * @description For push: the target instance matching cards are pushed to. A card that stops matching keeps its copy there. For block: the instance matching cards are never pushed to, by anything; copies already there stay. Can't change once the rule exists.
+             */
+            instance_id?: number;
+            /** @description With all_libraries false: the libraries it covers. */
+            libraries?: number[] | null;
+            name: string;
+            /** @description Its saved search's name. */
+            saved_search: string;
+            /** Format: int64 */
+            saved_search_id: number;
+        };
+        RulePreview: {
+            /** @description Cards it would archive, add to the collection, push to an instance that has no copy, or keep off an instance. */
+            apply: components["schemas"]["PreviewList"];
+            /**
+             * Format: int64
+             * @description For push: matching cards a block rule keeps off the app, which apply leaves out.
+             */
+            blocked: number;
+            /** @description Cards it would unarchive or take out of the collection. Always empty for push and block. */
+            give_back: components["schemas"]["PreviewList"];
+            /** Format: int64 */
+            library: number;
+        };
+        RuleRef: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+        };
+        RuleSpec: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/RuleSpec.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Can't change once the rule exists.
+             * @enum {string}
+             */
+            action: "archive" | "collect" | "push" | "block";
+            /** @description Covers every library, including ones made later; otherwise only libraries. */
+            all_libraries: boolean;
+            /**
+             * Format: int64
+             * @description For collect: the collection matching cards are kept in. The rule must cover that collection's library alone. Can't change once the rule exists.
+             */
+            collection_id?: number;
+            /** @description Ignored on create; a new rule starts disabled. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description For push: the target instance matching cards are pushed to. A card that stops matching keeps its copy there. For block: the instance matching cards are never pushed to, by anything; copies already there stay. Can't change once the rule exists.
+             */
+            instance_id?: number;
+            /** @description With all_libraries false: the libraries it covers. */
+            libraries?: number[] | null;
+            name: string;
+            /** Format: int64 */
+            saved_search_id: number;
+        };
         RunSettingInBody: {
             /**
              * Format: uri
@@ -3854,6 +4883,44 @@ export interface components {
             secrets?: {
                 [key: string]: string | null;
             };
+        };
+        SavedSearchItem: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/SavedSearchItem.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description How many unarchived cards it matches in the library asked about. Missing when its filter no longer reads, such as when an instance it names is gone.
+             */
+            cards?: number;
+            /** Format: date-time */
+            created_at: string;
+            filter: components["schemas"]["Filter"];
+            /** Format: int64 */
+            id: number;
+            /**
+             * Format: int64
+             * @description The plugin instance that shipped it. Deleting the instance deletes it.
+             */
+            instance_id?: number;
+            name: string;
+            /** @description The rules on it. Listing only. */
+            rules?: components["schemas"]["RuleRef"][] | null;
+            /** @description The sort to open it with, as search takes it; rules ignore it. */
+            sort: string;
+        };
+        Scorer: {
+            /** Format: int64 */
+            instance: number;
+            key: string;
+            /**
+             * Format: int64
+             * @description The plugin's enrich_version.
+             */
+            version?: number;
         };
         SearchResults: {
             /**
@@ -3880,15 +4947,27 @@ export interface components {
              * @example /api/schemas/Settings.json
              */
             readonly $schema?: string;
+            /** Format: int64 */
+            duplicate_decide: number | null;
+            /** Format: int64 */
+            duplicate_distance: number;
+            /** @enum {string} */
+            duplicate_keep: "best" | "oldest" | "newest";
+            /** @enum {string} */
+            duplicates: "off" | "exact" | "near";
             /** @description Whether the owner finished or skipped the setup wizard. */
             onboarding_done: boolean;
-            /**
-             * Format: int64
-             * @description The enrich instance whose values the library grid, filters, and sort use, or null. When null and exactly one enrich instance exists, that one is used.
-             */
-            score_instance: number | null;
             /** @description The selected theme plugin, or empty for the default theme. */
             theme: string;
+            /**
+             * Format: int64
+             * @description The enrich instance whose card vectors similar cards and semantic search read. When none is chosen, the only working enrich instance that makes vectors is used and reported here; null when there are none or several.
+             */
+            vector_instance: number | null;
+            /** @description Whether this install has pgvector. Without it, similar cards rank by tags and semantic search is off. */
+            readonly vectors_available: boolean;
+            /** @description Innkeeper's version. */
+            readonly version: string;
         };
         SettingsCheck: {
             /** Format: int64 */
@@ -3897,10 +4976,6 @@ export interface components {
             name: string;
             ok: boolean;
         };
-        SettingsOption: {
-            label?: string;
-            value: string;
-        };
         SettingsOptionsResult: {
             /**
              * Format: uri
@@ -3908,7 +4983,7 @@ export interface components {
              * @example /api/schemas/SettingsOptionsResult.json
              */
             readonly $schema?: string;
-            options: components["schemas"]["SettingsOption"][] | null;
+            options: components["schemas"]["Option"][] | null;
         };
         SettingsRunResult: {
             /**
@@ -3925,6 +5000,23 @@ export interface components {
             /** @description JSON Schema of the fields to ask for. */
             form: unknown;
             plugin: string;
+            /** @description The plugin's display name. */
+            title: string;
+        };
+        SimilarPage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/SimilarPage.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description embedding ranks by meaning; tags, by shared tags, when there is no vector source or pgvector, or the card has no vector yet.
+             * @enum {string}
+             */
+            basis: "embedding" | "tags";
+            items: components["schemas"]["DiscoveredCard"][] | null;
+            next_cursor?: string;
         };
         Source: {
             /**
@@ -3995,6 +5087,8 @@ export interface components {
             readonly $schema?: string;
             /** @description The cards to enrich. Send this or query. */
             card_ids?: number[] | null;
+            /** @description Run past the plugin's enrich_max_cards. Without it, a larger run is refused. */
+            confirm?: boolean;
             /**
              * Format: int64
              * @description An enrich instance
@@ -4004,6 +5098,14 @@ export interface components {
             query?: components["schemas"]["Query"];
             /** @description Also send cards whose head revision already has a value from the instance. Without it, they count as skipped. */
             rescore?: boolean;
+            /** @description Ask the plugin for its most careful values rather than its fast bulk path, such as a full model evaluation. */
+            thorough?: boolean;
+        };
+        StateCount: {
+            /** Format: int64 */
+            cards: number;
+            /** @enum {string} */
+            is: "in_sync" | "ahead" | "remote_changed" | "diverged" | "missing" | "cant_check";
         };
         SyncParams: {
             /**
@@ -4016,6 +5118,11 @@ export interface components {
             apply?: "obvious" | "none";
             /** Format: int64 */
             instance_id?: number;
+        };
+        Table: {
+            /** Format: int64 */
+            bytes: number;
+            name: string;
         };
         TagCount: {
             /** Format: int64 */
@@ -4060,6 +5167,16 @@ export interface components {
             /** Format: date-time */
             last: string | null;
             ok: boolean;
+        };
+        UiCallInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/UiCallInBody.json
+             */
+            readonly $schema?: string;
+            method: string;
+            params?: unknown;
         };
         UpdateCollectionInBody: {
             /**
@@ -4110,8 +5227,13 @@ export interface components {
             default_bases?: {
                 [key: string]: unknown;
             };
-            /** @description Lets an action plugin read the library while it runs an action that asks to. */
-            library_access?: boolean;
+            /** @description true keeps the instance but stops everything using it; false turns it back on. Disabling a login provider ends its sessions. */
+            disabled?: boolean;
+            /** @description For an enrich instance: run it on the cards an import or an edit changes. Turning it on doesn't score older cards; start a run for those. */
+            enrich_on_change?: boolean;
+            /** @description Replaces the instance's permissions, from its plugin's permissions. Omit to keep them. */
+            grants?: string[];
+            /** @description Empty clears it. A singleton's instance never keeps one. */
             name?: string;
             /** @description Empty clears it, which logs the owner out of this provider. */
             owner_subject?: string;
@@ -4119,6 +5241,27 @@ export interface components {
             secrets?: {
                 [key: string]: string | null;
             };
+            /**
+             * Format: int64
+             * @description For a target app: the library its syncs match against and import new items into.
+             */
+            sync_library?: number;
+        };
+        UpdateSavedSearchInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/schemas/UpdateSavedSearchInBody.json
+             */
+            readonly $schema?: string;
+            filter?: components["schemas"]["Filter"];
+            name?: string;
+            sort?: string;
+        };
+        ValueCount: {
+            /** Format: int64 */
+            cards: number;
+            value: string;
         };
         VariantOfInBody: {
             /**
@@ -4810,6 +5953,105 @@ export interface operations {
             };
         };
     };
+    "move-cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-move-cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "purge-cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PurgeInBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "search-cards": {
         parameters: {
             query?: never;
@@ -5008,9 +6250,12 @@ export interface operations {
             };
         };
     };
-    "find-card-in-catalogs": {
+    "list-duplicate-cards": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Most differing hash bits to count as a match */
+                max_distance?: number;
+            };
             header?: never;
             path: {
                 id: number;
@@ -5025,7 +6270,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CatalogMatches"];
+                    "application/json": components["schemas"]["Match"][] | null;
                 };
             };
             /** @description Error */
@@ -5099,6 +6344,40 @@ export interface operations {
                 content: {
                     "application/json": Record<string, never>;
                     "application/octet-stream": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-card-in-other-libraries": {
+        parameters: {
+            query?: {
+                /** @description Most differing hash bits to count as a match */
+                max_distance?: number;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HashMatch"][] | null;
                 };
             };
             /** @description Error */
@@ -5227,6 +6506,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Preview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-related-cards": {
+        parameters: {
+            query?: {
+                /** @description next_cursor from the previous page. */
+                cursor?: string;
+                limit?: number;
+                /** @description One group to page through; without it, the first page of every group with results. A cursor needs it. */
+                group?: "creator" | "lorebook" | "collection";
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelatedCardsOutBody"];
                 };
             };
             /** @description Error */
@@ -5374,8 +6690,11 @@ export interface operations {
     "list-similar-cards": {
         parameters: {
             query?: {
-                /** @description Most differing hash bits to count as similar */
-                max_distance?: number;
+                /** @description next_cursor from the previous page. */
+                cursor?: string;
+                limit?: number;
+                /** @description library looks in the card's library; all, in every library. */
+                scope?: "library" | "all";
             };
             header?: never;
             path: {
@@ -5391,7 +6710,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Match"][] | null;
+                    "application/json": components["schemas"]["SimilarPage"];
                 };
             };
             /** @description Error */
@@ -5658,37 +6977,6 @@ export interface operations {
             };
         };
     };
-    "start-catalog-ingest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobOut"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
     "get-catalog-item": {
         parameters: {
             query?: {
@@ -5712,51 +7000,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogGetResult"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    "adopt-catalog-item": {
-        parameters: {
-            query?: {
-                /** @description Default: the latest */
-                version?: string;
-            };
-            header?: never;
-            path: {
-                id: number;
-                /** @description The catalog's item ID, with / escaped as %2F */
-                item: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description An earlier adopt's entry */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EntityOut"];
-                };
-            };
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EntityOut"];
                 };
             };
             /** @description Error */
@@ -5816,7 +7059,10 @@ export interface operations {
     };
     "list-collections": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The library; default 1 */
+                library?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7074,11 +8320,52 @@ export interface operations {
             };
         };
     };
+    "call-plugin-ui": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UiCallInBody"];
+            };
+        };
+        responses: {
+            /** @description A stream of events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-jobs": {
         parameters: {
             query?: {
                 status?: "queued" | "running" | "waiting" | "succeeded" | "failed";
                 kind?: string;
+                /** @description Only jobs run by an instance of this plugin */
+                plugin?: string;
+                /** @description Only jobs started by one of these triggers; repeat it to list several */
+                trigger?: ("manual" | "scheduled" | "automatic")[] | null;
+                /** @description Only jobs run by this instance */
+                instance_id?: number;
                 /** @description List this bulk job's children instead of top-level jobs */
                 parent?: number;
                 /** @description Only top-level jobs whose payload names this card, such as its pushes and action runs */
@@ -7208,6 +8495,301 @@ export interface operations {
             };
         };
     };
+    "list-job-logs": {
+        parameters: {
+            query?: {
+                /** @description Only lines after this line ID, to fetch what's new */
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLine"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "retry-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibrarySummary"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryNameInBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibrarySummary"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteLibraryInBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "rename-library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameLibraryInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibrarySummary"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "hide-cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-library-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibrarySettings"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-library-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchLibrarySettingsInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibrarySettings"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "create-lorebook": {
         parameters: {
             query?: never;
@@ -7228,6 +8810,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EntityOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "move-lorebooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-move-lorebooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveResult"];
                 };
             };
             /** @description Error */
@@ -7439,9 +9087,12 @@ export interface operations {
             };
         };
     };
-    "find-lorebook-in-catalogs": {
+    "list-lorebook-in-other-libraries": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Most differing hash bits to count as a match */
+                max_distance?: number;
+            };
             header?: never;
             path: {
                 id: number;
@@ -7456,7 +9107,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CatalogMatches"];
+                    "application/json": components["schemas"]["HashMatch"][] | null;
                 };
             };
             /** @description Error */
@@ -7880,6 +9531,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EntityOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-maintenance": {
+        parameters: {
+            query?: {
+                /** @description Values to keep per instance, card and key. */
+                keep?: number;
+                /** @description Purge cards archived at least this many days ago. */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenancePreview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "run-maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceRunInBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
                 };
             };
             /** @description Error */
@@ -8437,6 +10155,359 @@ export interface operations {
             };
         };
     };
+    "list-rules": {
+        parameters: {
+            query?: {
+                /** @description Only the rules that cover this library. */
+                library?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleItem"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleSpec"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "preview-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRuleInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RulePreview"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleSpec"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-saved-searches": {
+        parameters: {
+            query?: {
+                /** @description The library; default 1 */
+                library?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedSearchItem"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-saved-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSavedSearchInBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedSearchItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-saved-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedSearchItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-saved-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "update-saved-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSavedSearchInBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedSearchItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "start-scan": {
         parameters: {
             query?: never;
@@ -8624,7 +10695,10 @@ export interface operations {
     };
     "start-source-check": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The library; default 1 */
+                library?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8657,7 +10731,7 @@ export interface operations {
                 /** @description Only this app's changes; counts still cover every app */
                 instance_id?: number;
                 /** @description Only this state */
-                state?: "differs" | "both_changed" | "ahead" | "missing" | "error" | "new" | "update";
+                state?: "differs" | "both_changed" | "remote_changed" | "ahead" | "missing" | "error" | "new" | "update";
             };
             header?: never;
             path?: never;
@@ -8673,6 +10747,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Changes"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dismiss-gone-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissGoneInBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -8720,7 +10825,10 @@ export interface operations {
     };
     "list-tags": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The library; default 1 */
+                library?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;

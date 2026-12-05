@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -21,6 +24,7 @@ import (
 	"github.com/inkandale/innkeeper/internal/export"
 	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
+	"github.com/inkandale/innkeeper/internal/maintenance"
 	"github.com/inkandale/innkeeper/internal/mcp"
 	"github.com/inkandale/innkeeper/internal/merge"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
@@ -32,16 +36,19 @@ import (
 
 // Server holds what the API's handlers use.
 type Server struct {
-	Lib      *library.Library
-	Queue    *jobs.Queue
-	Registry *plugins.Registry
-	Auth     *auth.Auth
+	Lib   *library.Library
+	Queue *jobs.Queue
+	// Maintenance previews the database cleanups.
+	Maintenance *maintenance.Maintenance
+	Registry    *plugins.Registry
+	Auth        *auth.Auth
 	// Targets must use Plugins.
 	Targets *targets.Service
-	// Plugins runs plugins for interactive calls, such as logins. Its core
-	// handler should be NoCore.
+	// Plugins runs plugins for interactive calls, such as logins.
 	Plugins *pluginhost.Manager
-	Log     *slog.Logger
+	// Runs carries plugins' calls during a ui.call. Plugins' core handler must use it.
+	Runs *pluginhost.Runs
+	Log  *slog.Logger
 	// PublicURL is where browsers reach the API, such as
 	// https://innkeeper.example.com. Optional. Redirect logins need it, and
 	// an http:// URL sends cookies without Secure.
@@ -55,23 +62,25 @@ type Server struct {
 	// Backups is where backups live and their schedules. Without a Dir, the
 	// backup routes return 409.
 	Backups backup.Settings
+	// Version is Innkeeper's release version, or how it was built.
+	Version string
 
+	// facets caches the exact sidebar counts of big searches.
+	facets facetCache
 	// loginSlot lets one login run at a time.
 	loginSlot chan struct{}
 	// setupMu guards setupCode, which claims the server while it has no
 	// login provider. Empty until needed.
-	setupMu   sync.Mutex
-	setupCode string
-	// tools and actions cache each plugin instance's mcp.tools and
-	// action.list, by instance version.
-	tools, actions sync.Map
+	setupMu     sync.Mutex
+	setupCode   string
+	setupLogged time.Time
+	// tools, actions, and catalogInfo cache each plugin instance's
+	// mcp.tools, action.list, and catalog.describe, by instance version.
+	tools, actions, catalogInfo sync.Map
 	// lastPrune is when OAuth clients were last pruned, in Unix seconds.
 	lastPrune atomic.Int64
-}
-
-// NoCore answers plugin callbacks. The API offers plugins none yet.
-func NoCore(_ context.Context, method string, _ json.RawMessage) (any, error) {
-	return nil, protocol.MethodNotFound(method)
+	// inProcess serves library.call's tools. Handler sets it.
+	inProcess http.Handler
 }
 
 // public marks an operation that needs no credentials.
@@ -89,6 +98,10 @@ func (s *Server) resourceMetadataURL() string {
 // needs is an operation's tier. Operations without one need read for GET
 // and HEAD, and write for anything else.
 func needs(t tier.Tier) map[string]any { return map[string]any{"tier": t} }
+
+// ownerOnly is a destructive operation that OAuth and MCP clients can't call,
+// because it would let one outlast its grant or run code on the host.
+func ownerOnly() map[string]any { return map[string]any{"tier": tier.Destructive, "clients": false} }
 
 // registerMoved registers op, and again at old, the path it had before, for
 // clients that still call that one.
@@ -129,6 +142,12 @@ func callerTier(ctx context.Context) tier.Tier {
 // oauthKey marks a request whose credentials are an OAuth access token.
 type oauthKey struct{}
 
+// fromClient reports whether the request came from an OAuth or MCP client
+// rather than the owner's browser or an API token.
+func fromClient(ctx context.Context) bool {
+	return auth.FromMCP(ctx) || ctx.Value(oauthKey{}) == true
+}
+
 // noAuth shows a public operation in the spec with no security requirement.
 var noAuth = []map[string][]string{}
 
@@ -154,6 +173,8 @@ func config() huma.Config {
 		"session": {Type: "apiKey", In: "cookie", Name: sessionCookie},
 	}
 	cfg.Security = []map[string][]string{{"token": {}}, {"session": {}}}
+	// First, so later transformers see the ErrorModel the client gets.
+	cfg.Transformers = append([]huma.Transformer{showPluginReasons}, cfg.Transformers...)
 	return cfg
 }
 
@@ -163,9 +184,16 @@ func (s *Server) routes(api huma.API) {
 	s.setupRoutes(api)
 	s.entityRoutes(api, library.Card, "Cards")
 	s.cardRoutes(api)
+	s.discoverRoutes(api)
 	s.entityRoutes(api, library.Lorebook, "Lorebooks")
 	s.organizeRoutes(api)
 	s.searchRoutes(api)
+	s.savedSearchRoutes(api)
+	s.ruleRoutes(api)
+	s.libraryRoutes(api)
+	s.librarySettingsRoutes(api)
+	s.purgeRoutes(api)
+	s.hideRoutes(api)
 	s.catalogRoutes(api)
 	s.instanceRoutes(api)
 	s.pluginSettingsRoutes(api)
@@ -175,10 +203,12 @@ func (s *Server) routes(api huma.API) {
 	s.reconcileRoutes(api)
 	s.toolRoutes(api)
 	s.actionRoutes(api)
+	s.uiRoutes(api)
 	s.enrichmentRoutes(api)
 	s.recordRoutes(api)
 	s.settingsRoutes(api)
 	s.backupRoutes(api)
+	s.maintenanceRoutes(api)
 }
 
 // Spec returns the OpenAPI spec as indented JSON, without a database or
@@ -193,25 +223,76 @@ func Spec() ([]byte, error) {
 // APIHandler serves the API without its /api prefix, for callers in the
 // core's own processes, such as the MCP tools.
 func (s *Server) APIHandler() *http.ServeMux {
+	apiMux, _ := s.apiHandler()
+	return apiMux
+}
+
+func (s *Server) apiHandler() (*http.ServeMux, huma.API) {
 	apiMux := http.NewServeMux()
 	api := humago.New(apiMux, config())
 	api.UseMiddleware(s.authenticate(api))
 	s.routes(api)
 	s.fileRoutes(apiMux)
-	return apiMux
+	return apiMux, api
+}
+
+// jobRoutes are api's routes that queue a job, for MCP's start_job.
+func jobRoutes(api huma.API) []mcp.JobRoute {
+	var out []mcp.JobRoute
+	for path, item := range api.OpenAPI().Paths {
+		op := item.Post
+		if op == nil || op.DefaultStatus != http.StatusAccepted || op.Deprecated || strings.Contains(path, "{") {
+			continue
+		}
+		desc := strings.TrimSpace(op.Summary + ". " + op.Description)
+		if fields := bodyFields(api, op); fields != "" {
+			desc += " Body: " + fields
+		}
+		out = append(out, mcp.JobRoute{Name: op.OperationID, Path: path, Description: desc, Tier: opTier(op)})
+	}
+	slices.SortFunc(out, func(a, b mcp.JobRoute) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// bodyFields lists op's JSON body fields with their docs, so an MCP client
+// can fill in a body without the OpenAPI spec.
+func bodyFields(api huma.API, op *huma.Operation) string {
+	if op.RequestBody == nil || op.RequestBody.Content["application/json"] == nil {
+		return ""
+	}
+	schema := op.RequestBody.Content["application/json"].Schema
+	if schema.Ref != "" {
+		schema = api.OpenAPI().Components.Schemas.SchemaFromRef(schema.Ref)
+	}
+	var fields []string
+	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+		if name == "$schema" {
+			continue
+		}
+		f := name
+		if slices.Contains(schema.Required, name) {
+			f += " (required)"
+		}
+		if d := schema.Properties[name].Description; d != "" {
+			f += ": " + d
+		}
+		fields = append(fields, f)
+	}
+	return strings.Join(fields, "; ")
 }
 
 // Handler returns the HTTP handler for every route: the API under /api,
 // OAuth and MCP at the root, and UI for everything else.
 func (s *Server) Handler() http.Handler {
 	s.loginSlot = make(chan struct{}, 1)
-	apiMux := s.APIHandler()
+	apiMux, api := s.apiHandler()
+	s.inProcess = apiMux
 	mux := http.NewServeMux()
 	mux.Handle("/api/", http.StripPrefix("/api", apiMux))
 	// Browsers arrive here from a login provider; it isn't part of the API.
 	mux.HandleFunc("GET /auth/{id}/callback", s.callback)
 	s.oauthRoutes(mux)
-	mux.Handle("/mcp", mcp.New(apiMux, s.Auth, s.Log, s.resourceMetadataURL()))
+	mux.Handle("/mcp", mcp.New(apiMux, jobRoutes(api), s.Auth, s.Log, s.resourceMetadataURL()))
 	if s.UI != nil {
 		// Not "GET /": that conflicts with the method-less "/api/".
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -230,12 +311,54 @@ func (s *Server) Handler() http.Handler {
 			s.UI.ServeHTTP(w, r)
 		})
 	}
-	return mux
+	return withScheme(mux)
 }
 
 // fail turns an error into an HTTP error. Unexpected errors are logged and
 // hidden from the client. A nil error stays nil.
-func (s *Server) fail(err error) error { return s.failAs("plugin", err) }
+func (s *Server) fail(err error) error {
+	who := "plugin"
+	if callErr := (*pluginhost.CallError)(nil); errors.As(err, &callErr) {
+		who = callErr.Plugin
+	}
+	return s.failAs(who, err)
+}
+
+// pluginError is a failed plugin call. Its reason can name files on the
+// server, so showPluginReasons serves it only to callers who may configure
+// plugins anyway.
+type pluginError struct {
+	*huma.ErrorModel
+	shown string
+}
+
+// newPluginError says what happened to who; its detail sends the client to
+// the server log, where err is.
+func newPluginError(status int, who, what string, err error) error {
+	reason := err.Error()
+	if rpcErr := (*protocol.Error)(nil); errors.As(err, &rpcErr) {
+		reason = rpcErr.Message
+	}
+	return &pluginError{
+		ErrorModel: &huma.ErrorModel{Status: status, Title: http.StatusText(status), Detail: who + " " + what + "; see the server log"},
+		shown:      who + " " + what + ": " + reason,
+	}
+}
+
+// showPluginReasons is a response transformer: a destructive-tier caller
+// gets a plugin error's reason, and every caller a plain ErrorModel.
+func showPluginReasons(ctx huma.Context, _ string, v any) (any, error) {
+	pe, ok := v.(*pluginError)
+	if !ok {
+		return v, nil
+	}
+	if !callerTier(ctx.Context()).Allows(tier.Destructive) {
+		return pe.ErrorModel, nil
+	}
+	shown := *pe.ErrorModel
+	shown.Detail = pe.shown
+	return &shown, nil
+}
 
 // failAs is fail, naming the plugin who in the message for a failed call.
 func (s *Server) failAs(who string, err error) error {
@@ -255,34 +378,36 @@ func (s *Server) failAs(who string, err error) error {
 		return huma.Error404NotFound("not found")
 	case errors.Is(err, library.ErrConflict), errors.Is(err, library.ErrSlugTaken), errors.Is(err, library.ErrNameTaken),
 		errors.Is(err, library.ErrVariantCycle),
-		errors.Is(err, plugins.ErrNameTaken), errors.Is(err, jobs.ErrFinished), errors.Is(err, plugins.ErrInUse), errors.Is(err, plugins.ErrSourceInUse),
-		errors.Is(err, targets.ErrNewCopy),
+		errors.Is(err, library.ErrNoVectorInstance), errors.Is(err, library.ErrNoVectors),
+		errors.Is(err, plugins.ErrNameTaken), errors.Is(err, plugins.ErrNeedsName), errors.Is(err, plugins.ErrSingleton), errors.Is(err, jobs.ErrFinished), errors.Is(err, jobs.ErrNotRetryable), errors.Is(err, plugins.ErrInUse), errors.Is(err, plugins.ErrLastLogin), errors.Is(err, plugins.ErrSourceInUse),
+		errors.Is(err, targets.ErrNewCopy), errors.Is(err, targets.ErrBlocked),
 		errors.Is(err, targets.ErrBound):
 		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, plugins.ErrDisabled):
+		return huma.Error409Conflict("plugin instance is disabled; enable it first")
 	case errors.Is(err, plugins.ErrBroken):
 		// The stored error can hold paths and plugin output, so it stays out of the response.
 		return huma.Error409Conflict("plugin instance is broken; fix its settings first")
 	case errors.Is(err, library.ErrInvalid), errors.Is(err, plugins.ErrInvalid), errors.Is(err, plugins.ErrUnknownPlugin),
-		errors.Is(err, targets.ErrCannot), errors.Is(err, plugins.ErrNoCodec), errors.Is(err, actions.ErrInvalid):
+		errors.Is(err, targets.ErrCannot), errors.Is(err, plugins.ErrNoCodec), errors.Is(err, actions.ErrInvalid),
+		errors.Is(err, plugins.ErrIncapable):
 		return huma.Error400BadRequest(err.Error())
 	case errors.Is(err, merge.ErrUnknownHunk), errors.Is(err, merge.ErrBadChoice):
 		return huma.Error422UnprocessableEntity(err.Error())
 	case errors.Is(err, plugins.ErrSource), errors.Is(err, plugins.ErrBadSource):
 		return huma.Error502BadGateway(err.Error())
-	// A plugin's error text can name files on the server, and read-tier
-	// clients see these, so it goes only to the log.
 	case errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeInvalidParams:
 		s.Log.Warn("plugin rejected the request", "plugin", who, "err", err)
-		return huma.Error400BadRequest(who + " rejected the request; see the server log")
+		return newPluginError(http.StatusBadRequest, who, "rejected the request", err)
 	case errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeRemoteNotFound:
 		s.Log.Info("plugin has no such item", "plugin", who, "err", err)
 		return huma.Error404NotFound(who + " has no such item")
 	case errors.As(err, &startErr), errors.Is(err, context.DeadlineExceeded), plugins.Retryable(err):
 		s.Log.Warn("plugin unavailable", "plugin", who, "err", err)
-		return huma.Error503ServiceUnavailable(who + " is unavailable; see the server log")
+		return newPluginError(http.StatusServiceUnavailable, who, "is unavailable", err)
 	case errors.As(err, &rpcErr):
 		s.Log.Error("plugin failed", "plugin", who, "err", err)
-		return huma.Error502BadGateway(who + " failed; see the server log")
+		return newPluginError(http.StatusBadGateway, who, "failed", err)
 	case errors.Is(err, targets.ErrBadReply), errors.Is(err, export.ErrBadCodec):
 		return huma.Error502BadGateway("plugin: " + err.Error())
 	}

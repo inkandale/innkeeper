@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	iauth "github.com/inkandale/innkeeper/internal/auth"
+	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/tier"
 	"github.com/inkandale/innkeeper/protocol"
 )
@@ -34,7 +36,7 @@ type tool struct {
 // def makes a tool whose input is In. run turns the input into one or more
 // API calls through c.
 func def[In any](name, description string, t tier.Tier, run func(ctx context.Context, c caller, in In) (*sdk.CallToolResult, error)) tool {
-	return tool{tier: t, meta: sdk.Tool{Name: name, Description: description},
+	return tool{tier: t, meta: sdk.Tool{Name: name, Description: description, InputSchema: inputSchema[In]()},
 		call: func(ctx context.Context, c caller, args json.RawMessage) (*sdk.CallToolResult, error) {
 			var in In
 			if len(args) > 0 {
@@ -54,6 +56,22 @@ func def[In any](name, description string, t tier.Tier, run func(ctx context.Con
 		}}
 }
 
+// inputSchema is In's JSON Schema. A kind argument lists the library's kinds,
+// so a new kind reaches every tool that takes one.
+func inputSchema[In any]() *jsonschema.Schema {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(err)
+	}
+	if k, ok := schema.Properties["kind"]; ok {
+		k.Description = "Default " + library.Card.Name
+		for _, kind := range library.Kinds {
+			k.Enum = append(k.Enum, kind.Name)
+		}
+	}
+	return schema
+}
+
 // caller makes API requests as the MCP client.
 type caller struct {
 	api  http.Handler
@@ -68,9 +86,15 @@ type reply struct {
 
 func (r reply) ok() bool { return r.status >= 200 && r.status < 300 }
 
+// do sends body as JSON, or a []byte body as a file.
 func (c caller) do(ctx context.Context, method, path string, body any) (reply, error) {
 	var b []byte
-	if body != nil {
+	contentType := "application/json"
+	switch body := body.(type) {
+	case nil:
+	case []byte:
+		b, contentType = body, "application/octet-stream"
+	default:
 		var err error
 		if b, err = json.Marshal(body); err != nil {
 			return reply{}, err
@@ -81,7 +105,7 @@ func (c caller) do(ctx context.Context, method, path string, body any) (reply, e
 		req.Header.Set("Authorization", c.auth)
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	rec := httptest.NewRecorder()
 	c.api.ServeHTTP(rec, req)
@@ -140,13 +164,21 @@ func Call(ctx context.Context, api http.Handler, t tier.Tier, name string, args 
 	return out, nil
 }
 
-// New returns the /mcp handler. api is the API's handler, which tools call.
-// Clients authenticate with an API token or an OAuth access token; each sees
-// the built-in and plugin tools its tier allows. resourceMetadata, if set, is
+// New returns the /mcp handler. api is the API's handler, which tools call,
+// and jobs are its routes that queue a job, for start_job. Clients
+// authenticate with an API token or an OAuth access token; each sees the
+// built-in and plugin tools its tier allows. resourceMetadata, if set, is
 // named in the 401 so clients can find the OAuth server.
-func New(api http.Handler, a *iauth.Auth, log *slog.Logger, resourceMetadata string) http.Handler {
+func New(api http.Handler, jobs []JobRoute, a *iauth.Auth, log *slog.Logger, resourceMetadata string) http.Handler {
 	// Stateless servers are built per request; the cache keeps that cheap.
 	cache := sdk.NewSchemaCache()
+	// Built once per tier, so the cache sees the same schemas each request.
+	startJobs := map[tier.Tier]tool{}
+	for _, t := range []tier.Tier{tier.Read, tier.Write, tier.Destructive} {
+		if tl, ok := startJob(jobs, t); ok {
+			startJobs[t] = tl
+		}
+	}
 	h := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		info := auth.TokenInfoFromContext(r.Context())
 		if info == nil || len(info.Scopes) != 1 {
@@ -158,8 +190,12 @@ func New(api http.Handler, a *iauth.Auth, log *slog.Logger, resourceMetadata str
 		}
 		token, _ := info.Extra["token"].(string)
 		s := sdk.NewServer(&sdk.Implementation{Name: "innkeeper", Version: "0.1.0"}, &sdk.ServerOptions{SchemaCache: cache})
-		taken := map[string]bool{}
-		for _, tl := range tools {
+		taken := map[string]bool{"start_job": true}
+		all := tools
+		if tl, ok := startJobs[t]; ok {
+			all = append(slices.Clip(tools), tl)
+		}
+		for _, tl := range all {
 			taken[tl.meta.Name] = true
 			if t.Allows(tl.tier) {
 				meta := tl.meta

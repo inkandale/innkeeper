@@ -94,6 +94,52 @@ function WithHelpers({ schema, initial, helpers }: { schema: Schema; initial?: u
   );
 }
 
+test("oneOf choices show their titles and store their values", async () => {
+  const user = userEvent.setup();
+  const labelled: Schema = {
+    type: "object",
+    properties: {
+      provider: { type: "string", title: "Provider", oneOf: [{ const: "llamacpp", title: "llama.cpp" }, { const: "openai", title: "OpenAI" }] },
+      kinds: { type: "array", title: "Provides", items: { type: "string", oneOf: [{ const: "chat", title: "Chat" }, { const: "embed", title: "Search by meaning" }] } },
+    },
+  };
+  render(<Harness schema={labelled} initial={{}} />);
+  await user.selectOptions(screen.getByLabelText("Provider"), "llama.cpp");
+  await user.click(screen.getByLabelText("Search by meaning"));
+  expect(value()).toEqual({ provider: "llamacpp", kinds: ["embed"] });
+});
+
+test("fields follow x-order", () => {
+  const ordered: Schema = { type: "object", "x-order": ["url", "auth"], properties: { auth: { type: "string", title: "Login" }, url: { type: "string", title: "Server URL" } } };
+  render(<Harness schema={ordered} initial={{}} />);
+  expect(screen.getAllByRole("textbox").map((b) => b.closest("label")?.textContent)).toEqual(["Server URL", "Login"]);
+});
+
+test("x-when hides a field until a sibling, or its default, has a listed value", async () => {
+  const user = userEvent.setup();
+  const conditional: Schema = {
+    type: "object",
+    properties: {
+      auth: { type: "string", title: "Login", enum: ["none", "basic"] },
+      username: { type: "string", title: "Username", "x-when": { auth: ["basic"] } },
+    },
+  };
+  render(<WithHelpers schema={conditional} initial={{}} helpers={{ defaults: { "/auth": "none" } }} />);
+  expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Login"), "basic");
+  expect(screen.getByLabelText("Username")).toBeInTheDocument();
+});
+
+test("a list of strings is edited one per line and shows its default", async () => {
+  const user = userEvent.setup();
+  const list: Schema = { type: "object", properties: { folders: { type: "array", title: "Folders", items: { type: "string" } } } };
+  render(<WithHelpers schema={list} initial={{}} helpers={{ defaults: { "/folders": ["/a"] } }} />);
+  const box = screen.getByLabelText("Folders");
+  expect(box).toHaveValue("/a");
+  await user.type(box, "{Enter}/b");
+  expect(value()).toEqual({ folders: ["/a", "/b"] });
+});
+
 const prompts: Schema = {
   type: "object",
   properties: { prompts: { type: "object", properties: { greet: { type: "string", title: "Greet", contentMediaType: "text/plain" } } } },
@@ -165,12 +211,34 @@ test("a failed choices lookup shows its message", async () => {
 
 test("format instance picks from the instances offering the service", async () => {
   const user = userEvent.setup();
-  const instances = vi.fn(() => [{ id: 7, name: "Local LLM" }]);
+  const instances = vi.fn(() => [{ id: 7, label: "Local LLM" }]);
   const conn: Schema = { type: "object", properties: { connection: { type: "integer", title: "Connection", format: "instance", "x-offers": "ai.chat" } } };
   render(<WithHelpers schema={conn} initial={{}} helpers={{ instances }} />);
   expect(instances).toHaveBeenCalledWith("ai.chat");
   await user.selectOptions(screen.getByLabelText("Connection"), "Local LLM");
   expect(value()).toEqual({ connection: 7 });
+});
+
+const requiredConn: Schema = {
+  type: "object",
+  required: ["connection"],
+  properties: { connection: { type: "integer", title: "Connection", format: "instance", "x-offers": "ai.chat" } },
+};
+
+test("a required instance picker with one choice starts with it chosen", () => {
+  render(<WithHelpers schema={requiredConn} initial={{}} helpers={{ instances: () => [{ id: 7, label: "Local LLM" }] }} />);
+  expect(value()).toEqual({ connection: 7 });
+});
+
+test("a required instance picker with several choices waits for the owner", () => {
+  const two = () => [{ id: 7, label: "Local LLM" }, { id: 8, label: "OpenAI" }];
+  render(<WithHelpers schema={requiredConn} initial={{}} helpers={{ instances: two }} />);
+  expect(value()).toEqual({});
+});
+
+test("an instance picker with no choices says where to set one up", () => {
+  render(<WithHelpers schema={requiredConn} initial={{}} helpers={{ instances: () => [] }} />);
+  expect(screen.getByRole("link", { name: "Set one up in Settings › Plugins" })).toHaveAttribute("href", "/settings/plugins");
 });
 
 const kindsWithDefault: Schema = {
@@ -222,4 +290,48 @@ test("an x-options field without a loader has no datalist", () => {
   const model: Schema = { type: "object", properties: { model: { type: "string", title: "Model", "x-options": true } } };
   render(<Harness schema={model} initial={{}} />);
   expect(screen.getByLabelText("Model")).not.toHaveAttribute("list");
+});
+
+const providerModel: Schema = {
+  type: "object",
+  properties: {
+    provider: { type: "string", title: "Provider", enum: ["hosted", "compatible"] },
+    base_url: { type: "string", title: "Base URL" },
+    model: { type: "string", title: "Model", "x-options": true, "x-options-needs": { provider: {}, base_url: { provider: ["compatible"] } } },
+  },
+};
+
+test("load choices waits for the fields it needs, as they apply", async () => {
+  const user = userEvent.setup();
+  render(<WithHelpers schema={providerModel} initial={{}} helpers={{ loadOptions: vi.fn(async () => []) }} />);
+  const button = screen.getByRole("button", { name: "Load choices for Model" });
+  expect(button).toBeDisabled();
+  expect(screen.getByText("Fill in Provider first.")).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Provider"), "compatible");
+  expect(button).toBeDisabled();
+  expect(screen.getByText("Fill in Base URL first.")).toBeInTheDocument();
+  await user.type(screen.getByLabelText("Base URL"), "http://x");
+  expect(button).toBeEnabled();
+  await user.clear(screen.getByLabelText("Base URL"));
+  await user.selectOptions(screen.getByLabelText("Provider"), "hosted");
+  expect(button).toBeEnabled();
+});
+
+const tuned: Schema = {
+  type: "object",
+  properties: {
+    connection: { type: "string", title: "Connection" },
+    temperature: { type: "number", title: "Temperature", "x-advanced": true },
+  },
+};
+
+test("advanced fields sit in a collapsed section, open once one is changed", () => {
+  const { container, unmount } = render(<Harness schema={tuned} initial={{}} />);
+  const details = container.querySelector("details")!;
+  expect(details).not.toHaveAttribute("open");
+  expect(details).toContainElement(screen.getByLabelText("Temperature"));
+  expect(details).not.toContainElement(screen.getByLabelText("Connection"));
+  unmount();
+  render(<Harness schema={tuned} initial={{ temperature: 0.5 }} />);
+  expect(document.querySelector("details")).toHaveAttribute("open");
 });

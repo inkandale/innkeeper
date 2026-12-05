@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
-import { api, must, nextKey, safeNext } from "../api/client";
+import { api, firstLoginDocs, must, mustOk, nextKey, safeNext } from "../api/client";
 import type { components } from "../api/schema";
 import { formFields, type Field } from "./fields";
+import { Loading } from "../shell/Loading";
 import { Mark } from "../shell/Mark";
 import "./Login.css";
 
@@ -28,13 +29,18 @@ export function Login() {
   const provider = chosen ?? (list.length === 1 && params.has("next") ? list[0]! : null);
 
   let body;
-  if (providers.isPending) body = null;
+  if (providers.isPending) body = <Loading />;
   else if (providers.isError) body = <p className="error">{providers.error.message}</p>;
   else if (list.length === 0)
-    body = setup.isPending ? null : setup.isSuccess ? (
+    body = setup.isPending ? <Loading /> : setup.isSuccess ? (
       <Navigate to="/setup" replace />
     ) : (
-      <p>No login provider is set up. The README's "First login" section explains how to add one.</p>
+      <p>
+        No login provider is set up.{" "}
+        <a href={firstLoginDocs} target="_blank" rel="noreferrer">
+          How to add one
+        </a>
+      </p>
     );
   else if (!provider)
     body = list.map((p) => (
@@ -56,7 +62,12 @@ export function Login() {
 function ProviderLogin({ provider }: { provider: Provider }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [error, setError] = useState("");
+  const complete = useMutation({
+    mutationFn: async (values: Record<string, string>) =>
+      mustOk(await api.POST("/auth/{id}/complete", { params: { path: { id: provider.id } }, body: { params: values } })),
+    onSuccess: () => navigate(safeNext(params.get("next")), { replace: true }),
+    meta: { toast: false },
+  });
   const begin = useQuery({
     queryKey: ["login-begin", provider.id],
     queryFn: async () => must(await api.POST("/auth/{id}/begin", { params: { path: { id: provider.id } } })),
@@ -77,25 +88,15 @@ function ProviderLogin({ provider }: { provider: Provider }) {
     window.location.assign(redirect);
   }, [redirect, next]);
 
-  if (begin.isPending) return null;
+  if (begin.isPending) return <Loading />;
   if (begin.isError) return <p className="error">{begin.error.message}</p>;
   if (redirect) return null;
   const fields: Field[] = formFields(begin.data.form);
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const values = Object.fromEntries(
-      fields.map((f) => [f.name, String(new FormData(e.currentTarget).get(f.name) ?? "")]),
-    );
-    const res = await api.POST("/auth/{id}/complete", {
-      params: { path: { id: provider.id } },
-      body: { params: values },
-    });
-    if (!res.response.ok) {
-      setError((res.error as { detail?: string } | undefined)?.detail ?? res.response.statusText);
-      return;
-    }
-    navigate(safeNext(params.get("next")), { replace: true });
+    const data = new FormData(e.currentTarget);
+    complete.mutate(Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")])));
   }
 
   return (
@@ -112,8 +113,8 @@ function ProviderLogin({ provider }: { provider: Provider }) {
           />
         </label>
       ))}
-      {error && <p className="error">{error}</p>}
-      <button className="button primary" type="submit">
+      {complete.isError && <p className="error">{complete.error.message}</p>}
+      <button className="button primary" type="submit" disabled={complete.isPending}>
         Log in
       </button>
     </form>

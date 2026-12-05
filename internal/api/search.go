@@ -12,11 +12,40 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/inkandale/innkeeper/internal/library"
+	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/tier"
 	"github.com/inkandale/innkeeper/protocol"
 )
 
 type searchIn struct{ Body library.Query }
+
+// withEmbedding asks the vector instance for q's vector when q is a
+// semantic card search, for Search to rank by. Anything else is left for
+// Search to refuse with a 400.
+func (s *Server) withEmbedding(ctx context.Context, k *library.Kind, q *library.Query) error {
+	if !q.Semantic || q.Text == "" || k != library.Card {
+		return nil
+	}
+	if ok, err := s.Lib.HasVectors(ctx); err != nil || !ok {
+		return cmp.Or(err, library.ErrNoVectors)
+	}
+	inst, err := s.Registry.VectorInstance(ctx)
+	if err != nil {
+		return err
+	}
+	if inst == 0 {
+		return library.ErrNoVectorInstance
+	}
+	v, err := s.Registry.VectorQuery(ctx, s.Plugins, inst, q.Text)
+	if errors.Is(err, plugins.ErrIncapable) {
+		return library.ErrNoVectorInstance // the saved instance stopped offering vector.query
+	}
+	if err != nil {
+		return err
+	}
+	q.Embedding, q.EmbedInstance, q.EmbedSpace = v.Vector, inst, v.Space
+	return nil
+}
 
 // searchResults are the library's hits and a page from each catalog source.
 type searchResults struct {
@@ -43,18 +72,27 @@ func (s *Server) search(ctx context.Context, k *library.Kind, q library.Query) (
 		}
 		catalogs = append(catalogs, id)
 	}
+	var err error
+	if q.Library, err = s.checkLibrary(ctx, q.Library); err != nil {
+		return nil, err
+	}
 	out := &searchOut{Body: searchResults{Results: library.Results{Hits: []library.Hit{}}}}
 	if len(rest) > 0 || len(catalogs) == 0 {
 		q.Sources = rest
-		decl, err := s.withScores(ctx, &q)
+		if err := s.withScores(ctx, &q); err != nil {
+			return nil, s.fail(err)
+		}
+		if err := s.withEmbedding(ctx, k, &q); err != nil {
+			return nil, s.fail(err)
+		}
+		search := s.Lib.Search
+		if q.FacetsOnly {
+			search = s.facetSearch
+		}
+		res, err := search(ctx, k, q)
 		if err != nil {
 			return nil, s.fail(err)
 		}
-		res, err := s.Lib.Search(ctx, k, q)
-		if err != nil {
-			return nil, s.fail(err)
-		}
-		shownOnHits(res.Hits, decl)
 		out.Body.Results = res
 	}
 	// Catalogs return only their first page, so later library pages leave them out.
@@ -63,7 +101,7 @@ func (s *Server) search(ctx context.Context, k *library.Kind, q library.Query) (
 	}
 	p := protocol.CatalogSearchParams{Q: q.Text, Kind: k.Name, Page: protocol.CatalogPage{Size: min(cmp.Or(q.Page.Size, 50), protocol.MaxCatalogPage)}}
 	for _, id := range catalogs {
-		res, err := s.searchCatalog(ctx, id, p)
+		res, err := s.searchCatalog(ctx, id, q.Library, p)
 		var se huma.StatusError
 		switch {
 		case errors.As(err, &se) && se.GetStatus() == http.StatusNotFound:

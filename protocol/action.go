@@ -18,14 +18,11 @@ const (
 	MethodLibraryCall = "library.call"
 )
 
-// CodeForbidden is the core refusing a call the plugin isn't allowed to make,
-// such as library.call without Library access.
-const CodeForbidden = -32003
-
-// What an action applies to. ApplyNew is a card that doesn't exist yet.
+// What an action applies to: an item kind, or ApplyNew, a card that doesn't
+// exist yet.
 const (
-	ApplyCard     = "card"
-	ApplyLorebook = "lorebook"
+	ApplyCard     = KindCard
+	ApplyLorebook = KindLorebook
 	ApplyNew      = "new"
 )
 
@@ -72,13 +69,10 @@ func (a Action) Validate() error {
 	if a.WholeCard && len(a.Fields) == 0 {
 		errs = append(errs, fmt.Errorf("action %s: whole_card needs fields", a.ID))
 	}
-	for i, f := range a.Fields {
-		if f == "" {
-			errs = append(errs, fmt.Errorf("action %s: a field is empty", a.ID))
-		} else if slices.Contains(a.Fields[:i], f) {
-			errs = append(errs, fmt.Errorf("action %s: field %q is listed twice", a.ID, f))
-		}
+	if slices.Contains(a.Fields, "") {
+		errs = append(errs, fmt.Errorf("action %s: a field is empty", a.ID))
 	}
+	errs = append(errs, unique("action "+a.ID+": field", a.Fields, nil)...)
 	if len(a.Inputs) > 0 && !objectSchema(a.Inputs) {
 		errs = append(errs, fmt.Errorf("action %s: inputs must be a JSON Schema with type object", a.ID))
 	}
@@ -136,6 +130,12 @@ type ActionRunResult struct {
 	Proposal json.RawMessage `json:"proposal,omitempty"`
 	Report   *Report         `json:"report,omitempty"`
 	Raw      string          `json:"raw,omitempty"`
+	// Values are enrichment values about the entity's data, by a key the
+	// manifest's [enrichments] declares. Core stores them on a saved card
+	// whose head revision holds that data, so an enrich run can skip it.
+	Values map[string]json.RawMessage `json:"values,omitempty"`
+	// Meta is stored with Values, as with enrich.run's.
+	Meta json.RawMessage `json:"meta,omitempty"`
 }
 
 // Report is an action's judgment of an entity. Summary is Markdown.

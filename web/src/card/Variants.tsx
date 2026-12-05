@@ -1,8 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, must, mustOk, route, type Kind } from "../api/client";
+import { librariesQuery } from "../api/queries";
 import { CardPicker } from "../cards/CardPicker";
+import { Menu } from "../shell/Menu";
 import type { Entity } from "./Card";
 
 /** useRefresh reloads every card or lorebook page and search, since a link shows on both ends and in grouped lists. */
@@ -12,7 +14,7 @@ function useRefresh(kind: Kind) {
 }
 
 /** VariantOf links to the card or lorebook this one is a variant of, with × to unlink. */
-export function VariantOf({ kind, entity }: { kind: Kind; entity: Entity }) {
+function VariantOf({ kind, entity }: { kind: Kind; entity: Entity }) {
   const refresh = useRefresh(kind);
   const unlink = useMutation({
     mutationFn: async () => mustOk(await api.DELETE(route(kind, "/cards/{id}/variant_of"), { params: { path: { id: entity.id } } })),
@@ -31,14 +33,17 @@ export function VariantOf({ kind, entity }: { kind: Kind; entity: Entity }) {
   );
 }
 
-/** Variants lists the direct variants, forks a new one, or links an existing one as a variant of this. */
+/** Variants lists the direct variants, forks a new one here or into any library, or links an existing one as a variant of this. */
 export function Variants({ kind, entity }: { kind: Kind; entity: Entity }) {
   const refresh = useRefresh(kind);
   const navigate = useNavigate();
   const [linking, setLinking] = useState(false);
+  const [forking, setForking] = useState(false);
+  const libraries = useQuery({ ...librariesQuery, enabled: forking });
   const fork = useMutation({
-    mutationFn: async () =>
-      must(await api.POST(route(kind, "/cards/{id}/variants"), { params: { path: { id: entity.id } }, body: { source: "ui" } })),
+    mutationFn: async (library?: number) =>
+      must(await api.POST(route(kind, "/cards/{id}/variants"), { params: { path: { id: entity.id } }, body: { source: "ui", library } })),
+    meta: { toast: false },
     onSuccess: (v) => {
       void refresh();
       navigate(`/${kind}s/${v.id}`);
@@ -54,7 +59,21 @@ export function Variants({ kind, entity }: { kind: Kind; entity: Entity }) {
   });
   return (
     <section>
-      <h2>Variants</h2>
+      <div className="row aside-heading">
+        <h3>Variants</h3>
+        <Menu label="Variant actions">
+          <button disabled={fork.isPending} onClick={() => fork.mutate(undefined)}>
+            New variant
+          </button>
+          <button aria-expanded={forking} onClick={() => setForking(!forking)}>
+            Fork into…
+          </button>
+          <button aria-expanded={linking} onClick={() => setLinking(!linking)}>
+            Link existing…
+          </button>
+        </Menu>
+      </div>
+      <VariantOf kind={kind} entity={entity} />
       <ul className="plain">
         {(entity.variants ?? []).map((v) => (
           <li key={v.id}>
@@ -62,15 +81,17 @@ export function Variants({ kind, entity }: { kind: Kind; entity: Entity }) {
           </li>
         ))}
       </ul>
-      <div className="row">
-        <button className="button" disabled={fork.isPending} onClick={() => fork.mutate()}>
-          New variant
-        </button>
-        <button className="button" aria-expanded={linking} onClick={() => setLinking(!linking)}>
-          Link existing…
-        </button>
-      </div>
-      {linking && <CardPicker kind={kind} label="Find a variant" onPick={(id) => !link.isPending && link.mutate(id)} />}
+      {forking && (
+        <div className="row" role="group" aria-label="Fork into">
+          {(libraries.data ?? []).map((l) => (
+            <button key={l.id} className="button" disabled={fork.isPending} onClick={() => fork.mutate(l.id)}>
+              {l.name}
+            </button>
+          ))}
+        </div>
+      )}
+      {fork.error && <p className="error">{fork.error.message}</p>}
+      {linking && <CardPicker kind={kind} library={entity.library_id} label="Find a variant" onPick={(id) => !link.isPending && link.mutate(id)} />}
     </section>
   );
 }

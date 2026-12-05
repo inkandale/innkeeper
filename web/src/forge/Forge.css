@@ -10,37 +10,6 @@
   color: var(--accent-text);
 }
 
-.forge-tabs {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  display: flex;
-  gap: 2px;
-  align-items: center;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  margin-bottom: var(--space);
-}
-
-.forge-tabs [role="tab"] {
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  color: var(--text-muted);
-  padding: var(--space) calc(var(--space) * 1.5);
-  cursor: pointer;
-}
-
-.forge-tabs [role="tab"].on {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-}
-
-.forge-tabs [role="tab"]:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 .forge-open {
   margin-left: auto;
   margin-bottom: 4px;
@@ -57,7 +26,7 @@
 /* Runs */
 .forge-progress {
   position: sticky;
-  top: 42px;
+  top: calc(var(--editor-bar-height, 0px) + 42px);
   z-index: 4;
   display: grid;
   gap: 6px;
@@ -340,9 +309,13 @@
   color: var(--text-muted);
 }
 
+.forge-panel .forge-instr {
+  min-height: 12em;
+}
+
 .forge-presets {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: var(--space);
 }
 
@@ -412,37 +385,72 @@
   object-fit: cover;
 }
 
-/* Review */
-.forge-review table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
+/* Review: a bar under the tabs, then each change with its choice stuck under the bar while it scrolls. */
+.forge-review {
+  --review-top: calc(var(--editor-bar-height, 0px) + 42px);
+  --review-bar-height: 48px;
 }
 
-.forge-review th,
-.forge-review td {
-  text-align: left;
-  vertical-align: top;
-  padding: calc(var(--space) * 0.75);
+.forge-review-bar {
+  position: sticky;
+  top: var(--review-top);
+  z-index: 4;
+  height: var(--review-bar-height);
+  display: flex;
+  gap: var(--space);
+  align-items: center;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
-.forge-review thead th {
+.forge-review-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
-  font-weight: normal;
+}
+
+.forge-instruction p {
+  white-space: pre-wrap;
+}
+
+.forge-row {
+  margin-bottom: calc(var(--space) * 2);
+}
+
+.forge-row-head {
+  position: sticky;
+  top: calc(var(--review-top) + var(--review-bar-height));
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space);
+  align-items: center;
+  background: var(--bg);
+  padding: var(--space) 0;
+}
+
+.forge-row-body {
+  display: grid;
+  gap: var(--space);
+}
+
+.forge-row-body.both {
+  grid-template-columns: 1fr 1fr;
+}
+
+.forge-row-body.both .forge-text::before {
+  content: attr(data-label);
+  display: block;
+  color: var(--text-muted);
   font-size: 0.85em;
+  margin-bottom: 2px;
 }
 
-.forge-review thead th:first-child {
-  width: 9em;
-}
-
-.forge-review thead th:last-child {
-  width: 9em;
-}
-
-.forge-review tr.keep td:nth-child(3),
-.forge-review tr.take td:nth-child(2) {
+.forge-row.keep .hunks,
+.forge-row.take .mine {
   opacity: 0.45;
 }
 
@@ -455,18 +463,6 @@
   padding: calc(var(--space) * 0.75);
 }
 
-.forge-edited {
-  display: block;
-  font-weight: normal;
-  margin-top: 4px;
-}
-
-.forge-change {
-  display: block;
-  font-weight: normal;
-  margin-top: 4px;
-}
-
 .forge-change.added {
   color: var(--ok);
 }
@@ -475,16 +471,55 @@
   color: var(--danger);
 }
 
+.forge-line-counts {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.forge-line-counts .added {
+  color: var(--ok);
+}
+
+.forge-line-counts .removed {
+  color: var(--danger);
+}
+
 .forge-change.changed {
   color: var(--drift);
 }
 
 .forge-toggle {
-  display: grid;
-  gap: 4px;
+  display: flex;
+  gap: calc(var(--space) * 1.5);
+  margin-left: auto;
 }
 
-.forge-review .forge-footer,
+/* A phone has no room for a one-row bar or side-by-side text: the bar wraps, and nothing but it sticks. */
+@media (max-width: 640px) {
+  .forge-review-bar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: var(--space) 0;
+  }
+
+  .forge-review-title {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .forge-row-head {
+    position: static;
+  }
+
+  .forge-row-body.both {
+    grid-template-columns: 1fr;
+  }
+}
+
+.forge-report .forge-footer textarea {
+  flex: 1 1 16rem;
+}
+
 .forge-report .forge-footer {
   position: sticky;
   bottom: 0;
@@ -573,6 +608,18 @@
   margin: 0 0 4px;
 }
 
+.forge-stale {
+  opacity: 0.6;
+}
+
+.forge-stale summary {
+  cursor: pointer;
+}
+
+.forge-stale summary h4 {
+  display: inline;
+}
+
 .forge-check {
   display: flex;
   gap: var(--space);
@@ -618,4 +665,39 @@
   display: grid;
   gap: var(--space);
   justify-items: start;
+}
+
+/* Show draft: the card as it reads with the chosen changes, over the review. The body holds the padding, so a click outside it is a click on the backdrop. */
+.forge-preview[open] {
+  display: block;
+  padding: 0;
+}
+
+.forge-preview-body {
+  padding: calc(var(--space) * 2);
+}
+
+.forge-preview-head {
+  position: sticky;
+  top: calc(var(--space) * -2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space);
+  margin: calc(var(--space) * -2) calc(var(--space) * -2) 0;
+  padding: calc(var(--space) * 2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.forge-preview h3 {
+  margin: calc(var(--space) * 2) 0 calc(var(--space) * 0.5);
+  color: var(--text-muted);
+  font-size: 0.85em;
+  font-weight: normal;
+  text-transform: uppercase;
+}
+
+.forge-preview section > :last-child {
+  margin-bottom: 0;
 }

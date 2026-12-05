@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { api, must, mustOk } from "../api/client";
 import { pluginsQuery } from "../api/queries";
-import { groupCatalog, type Offer } from "./wizard";
+import { alternatives, choose, groupCatalog, pickGroups, providerTitles, recommended, startChosen, type Offer } from "./wizard";
 
 /** ChoosePlugins offers the catalog's plugins by category and installs the ones the owner picks. */
 export function ChoosePlugins() {
@@ -11,10 +11,15 @@ export function ChoosePlugins() {
   const navigate = useNavigate();
   const catalog = useQuery({ queryKey: ["plugin-catalog"], queryFn: async () => must(await api.GET("/plugin-catalog")) });
   const plugins = useQuery(pluginsQuery);
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  // Null until the owner changes something, so the recommended plugins start chosen once the catalog loads.
+  const [picked, setPicked] = useState<Set<string> | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const installed = new Set((plugins.data ?? []).map((p) => p.name));
+  const builtin = new Set((plugins.data ?? []).filter((p) => p.builtin).map((p) => p.name));
   const groups = groupCatalog(catalog.data ?? []);
+  const chosen = picked ?? startChosen(groups);
+  const top = pickGroups(groups, recommended);
+  const more = pickGroups(groups, (o) => !recommended(o));
 
   const install = useMutation({
     mutationFn: async (offers: Offer[]) => {
@@ -37,24 +42,93 @@ export function ChoosePlugins() {
     onSuccess: (failed) => {
       setErrors(failed);
       qc.invalidateQueries({ queryKey: ["plugins"] });
+      qc.invalidateQueries({ queryKey: ["instances"] });
       if (Object.keys(failed).length === 0) navigate("/welcome/setup");
     },
   });
 
-  const toggle = (name: string) =>
-    setChosen((s) => {
-      const next = new Set(s);
-      if (!next.delete(name)) next.add(name);
-      return next;
-    });
-  const pending = groups.flatMap((g) => g.plugins).filter((o) => chosen.has(o.name) && !installed.has(o.name));
+  const offers = groups.flatMap((g) => g.plugins);
+  const toggle = (name: string) => setPicked(choose(chosen, name, offers, plugins.data ?? []));
+  const pending = offers.filter((o) => chosen.has(o.name) && !installed.has(o.name));
   // Until /plugins answers, an installed plugin would look unchosen and get installed again.
   const locked = !plugins.isSuccess || install.isPending;
   const empty = catalog.isSuccess && groups.length === 0 && !catalog.data?.some((s) => s.error);
 
+  const group = (g: (typeof groups)[number]) => {
+    const body = (
+      <>
+        {alternatives(g) && <p className="muted">Pick the ones you use.</p>}
+        <div className="grid">
+          {g.plugins.map((p) => {
+            const have = installed.has(p.name);
+            const errorId = `install-error-${p.name}`;
+            if (builtin.has(p.name)) {
+              return (
+                <div key={p.name} className="offer">
+                  <div className="top">
+                    <span>{p.title || p.name}</span>
+                    <span className="badge">Included</span>
+                  </div>
+                  <div className="desc">{p.description}</div>
+                </div>
+              );
+            }
+            return (
+              <div key={p.name}>
+                <label className="offer">
+                  <div className="top">
+                    <span>
+                      <input
+                        type="checkbox"
+                        aria-label={p.title || p.name}
+                        aria-describedby={errors[p.name] ? errorId : undefined}
+                        checked={have || chosen.has(p.name)}
+                        disabled={have || locked}
+                        onChange={() => toggle(p.name)}
+                      />{" "}
+                      {p.title || p.name}
+                      {have && <span className="badge">installed</span>}
+                    </span>
+                  </div>
+                  <div className="desc">{p.description}</div>
+                  {providerTitles(p, offers).map((t) => (
+                    <div key={t} className="needs">
+                      Needs {t}
+                    </div>
+                  ))}
+                </label>
+                {errors[p.name] && (
+                  <p id={errorId} className="error" role="alert">
+                    {errors[p.name]}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </>
+    );
+    // The index's Advanced category holds plugins few owners need, so it starts folded.
+    return g.category === "Advanced" ? (
+      <details key={g.category} className="more">
+        <summary className="group">{g.category}</summary>
+        {body}
+      </details>
+    ) : (
+      <div key={g.category}>
+        <div className="group">{g.category}</div>
+        {body}
+      </div>
+    );
+  };
+
   return (
     <div className="panel">
-      <h2>Plugins from the official catalog</h2>
+      <h2>Welcome to Innkeeper</h2>
+      <p>
+        Innkeeper keeps one library of your character cards and lorebooks, in step with the apps you chat in.
+        Plugins add those apps, ways to bring cards in, and optional AI tools.
+      </p>
       <p className="muted">Pick what you use. You can add or remove plugins later in Settings.</p>
       {catalog.isPending && <p className="muted">Reading the catalog…</p>}
       {(catalog.error ?? plugins.error) && <p className="error">{(catalog.error ?? plugins.error)!.message}</p>}
@@ -66,51 +140,17 @@ export function ChoosePlugins() {
           </p>
         ))}
       {empty && <p className="muted">Nothing in the catalog to install. Skip to continue.</p>}
-      {groups.map((g) => (
-        <div key={g.category}>
-          <div className="group">{g.category}</div>
-          <div className="grid">
-            {g.plugins.map((p) => {
-              const have = installed.has(p.name);
-              const errorId = `install-error-${p.name}`;
-              return (
-                <div key={p.name}>
-                  <label className="offer">
-                    <div className="top">
-                      <span>
-                        <input
-                          type="checkbox"
-                          aria-label={p.name}
-                          aria-describedby={errors[p.name] ? errorId : undefined}
-                          checked={have || chosen.has(p.name)}
-                          disabled={have || locked}
-                          onChange={() => toggle(p.name)}
-                        />{" "}
-                        {p.name}
-                        {have && <span className="badge">installed</span>}
-                      </span>
-                      <span className="meta">
-                        v{p.version}
-                        {p.released && ` · ${p.released}`}
-                      </span>
-                    </div>
-                    <div className="desc">{p.description}</div>
-                  </label>
-                  {errors[p.name] && (
-                    <p id={errorId} className="error" role="alert">
-                      {errors[p.name]}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
+      {(top.length ? top : more).map(group)}
+      {top.length > 0 && more.length > 0 && (
+        <details className="more">
+          <summary>More plugins</summary>
+          {more.map(group)}
+        </details>
+      )}
       <div className="toolbar">
         {!empty && (
           <button className="button primary" disabled={locked} onClick={() => install.mutate(pending)}>
-            {install.isPending ? "Installing…" : "Install and continue"}
+            {install.isPending ? "Installing…" : pending.length ? "Install and continue" : "Continue"}
           </button>
         )}
         {/* A pending install navigates when it ends, so leaving first would be undone. */}

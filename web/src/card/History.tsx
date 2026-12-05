@@ -2,12 +2,24 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { api, ApiError, must, route, thumb, type Kind } from "../api/client";
-import { useToast } from "../shell/Toasts";
+import { pluginsQuery } from "../api/queries";
 import { useModal } from "../shell/useModal";
 import { Diff } from "../sync/Diff";
 import "./Card.css";
+import { Loading } from "../shell/Loading";
+import { toastError } from "../shell/Toasts";
+import { toast } from "sonner";
 
 type AvatarPick = "keep" | "revision";
+
+/** actor names who made a revision, from its source: ui, mcp, reconcile, or plugin:<name>. */
+function actor(source: string, plugins: { name: string; title?: string }[]): string {
+  if (source.startsWith("plugin:")) {
+    const name = source.slice("plugin:".length);
+    return plugins.find((p) => p.name === name)?.title || name;
+  }
+  return { ui: "You", mcp: "An AI assistant", reconcile: "Sync" }[source] ?? source;
+}
 
 /** AvatarChoice asks which image a restore keeps when the revision's differs from the head's. */
 function AvatarChoice({ head, rev, busy, onPick, onCancel }: {
@@ -49,7 +61,7 @@ export function History({ kind = "card" }: { kind?: Kind }) {
   const id = Number(useParams().id);
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
-  const toast = useToast();
+  const plugins = useQuery(pluginsQuery);
   const revs = useQuery({
     queryKey: [kind, id, "revisions"],
     queryFn: async () => must(await api.GET(route(kind, "/cards/{id}/revisions"), { params: { path: { id } } })),
@@ -85,19 +97,20 @@ export function History({ kind = "card" }: { kind?: Kind }) {
     onSuccess: (_, r) => {
       void qc.invalidateQueries({ queryKey: [kind, id] });
       setParams({});
-      toast({ text: `Restored revision ${r.id}` });
+      toast.success(`Restored revision ${r.id}`);
     },
     meta: { toast: false },
     onError: (e) => {
       void qc.invalidateQueries({ queryKey: [kind, id, "revisions"] });
       const stale = e instanceof ApiError && e.status === 409;
-      toast({ text: stale ? `The ${kind} changed since you opened this page. Check the new head, then restore again.` : e.message, error: true });
+      toastError(stale ? `The ${kind} changed since you opened this page. Check the new head, then restore again.` : e.message);
     },
   });
 
   const set = (next: Record<string, string>) => setParams({ ...Object.fromEntries(params), ...next });
   const changes = (diff.data?.fields ?? []).filter((f) => (f.hunks ?? []).some((h) => h.status !== "same"));
 
+  if (revs.isPending) return <Loading />;
   if (revs.isError) return <p className="error page">{revs.error.message}</p>;
   return (
     <div className="history">
@@ -109,7 +122,7 @@ export function History({ kind = "card" }: { kind?: Kind }) {
               <button className="revision" aria-current={r.id === rev?.id ? "true" : undefined} onClick={() => set({ rev: String(r.id) })}>
                 <strong>{r.message || `Revision ${r.id}`}</strong>
                 <span className="muted">
-                  {new Date(r.created_at).toLocaleString()} · {r.source}
+                  {new Date(r.created_at).toLocaleString()} · {actor(r.source, plugins.data ?? [])}
                 </span>
               </button>
             </li>

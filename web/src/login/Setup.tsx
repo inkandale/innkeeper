@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { api, ApiError, must } from "../api/client";
+import { api, ApiError, firstLoginDocs, must, mustOk } from "../api/client";
 import { formFields } from "./fields";
+import { Loading } from "../shell/Loading";
 import { Mark } from "../shell/Mark";
 import "./Login.css";
 
@@ -14,7 +15,7 @@ export function Setup() {
   const plugin = list.find((p) => p.plugin === chosen) ?? (list.length === 1 ? list[0] : undefined);
 
   let body;
-  if (setup.isPending) body = null;
+  if (setup.isPending) body = <Loading />;
   else if (setup.error instanceof ApiError && setup.error.status === 404)
     body = (
       <p>
@@ -23,13 +24,25 @@ export function Setup() {
     );
   else if (setup.isError) body = <p className="error">{setup.error.message}</p>;
   else if (list.length === 0)
-    body = <p>No installed login plugin can claim a server. The README's "First login" section explains how to add one.</p>;
+    body = (
+      <p>
+        No installed login plugin can claim a server.{" "}
+        <a href={firstLoginDocs} target="_blank" rel="noreferrer">
+          How to add one
+        </a>
+      </p>
+    );
   else if (!plugin)
-    body = list.map((p) => (
-      <button key={p.plugin} className="button" onClick={() => setChosen(p.plugin)}>
-        {p.plugin}
-      </button>
-    ));
+    body = (
+      <>
+        <p>Choose how you'll log in:</p>
+        {list.map((p) => (
+          <button key={p.plugin} className="button" onClick={() => setChosen(p.plugin)}>
+            {p.title}
+          </button>
+        ))}
+      </>
+    );
   else body = <ClaimForm plugin={plugin.plugin} form={plugin.form} />;
 
   return (
@@ -43,24 +56,28 @@ export function Setup() {
 
 function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
   const navigate = useNavigate();
-  const [error, setError] = useState("");
   const fields = formFields(form);
+  const claim = useMutation({
+    mutationFn: async (data: FormData) => {
+      const params = Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")]));
+      mustOk(await api.POST("/setup", { body: { code: String(data.get("code") ?? ""), plugin, params } }));
+    },
+    onSuccess: () => navigate("/", { replace: true }),
+    meta: { toast: false },
+  });
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    const params = Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "")]));
-    const res = await api.POST("/setup", { body: { code: String(data.get("code") ?? ""), plugin, params } });
-    if (!res.response.ok) {
-      setError((res.error as { detail?: string } | undefined)?.detail ?? res.response.statusText);
-      return;
-    }
-    navigate("/", { replace: true });
+    claim.mutate(new FormData(e.currentTarget));
   }
 
   return (
     <form onSubmit={submit} className="login-form">
-      <p>Enter the setup code from the server log, then choose your password.</p>
+      <p>Enter the setup code from the server log, then choose your password. To find it, run:</p>
+      <pre className="hint">docker compose logs api | grep "setup code"</pre>
+      <p className="hint">
+        On Kubernetes: <code>kubectl logs deploy/innkeeper -c api | grep "setup code"</code>
+      </p>
       <label>
         Setup code
         <input className="input" name="code" required autoComplete="off" />
@@ -77,8 +94,8 @@ function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
           />
         </label>
       ))}
-      {error && <p className="error">{error}</p>}
-      <button className="button primary" type="submit">
+      {claim.isError && <p className="error">{claim.error.message}</p>}
+      <button className="button primary" type="submit" disabled={claim.isPending}>
         Claim this server
       </button>
       <p className="hint">

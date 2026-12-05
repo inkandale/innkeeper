@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/inkandale/innkeeper/internal/library"
 )
 
 type entityResult struct {
 	ID          int64          `json:"id"`
+	LibraryID   int64          `json:"library_id"`
 	Slug        string         `json:"slug"`
 	Provenance  string         `json:"provenance"`
 	ArchivedAt  *string        `json:"archived_at"`
@@ -79,11 +82,20 @@ func TestCardLifecycle(t *testing.T) {
 	}
 }
 
+func TestLorebookOverAMegabyteCanBeCreatedAndEdited(t *testing.T) {
+	e := newEnv(t)
+	entry := `{"keys": ["k"], "content": "` + strings.Repeat("Lore. ", 200_000) + `"}`
+	var lb entityResult
+	e.call("POST", "/lorebooks", map[string]any{"data": json.RawMessage(`{"name": "Big", "entries": [` + entry + `]}`)}, 201, &lb)
+	e.call("PUT", fmt.Sprintf("/lorebooks/%d", lb.ID), map[string]any{"base_revision_id": lb.Revision.ID,
+		"data": json.RawMessage(`{"name": "Bigger", "entries": [` + entry + `]}`)}, 200, nil)
+}
+
 func TestCardErrors(t *testing.T) {
 	e := newEnv(t)
 	other := e.createCard(`{"name": "Other"}`)
 	e.call("GET", "/cards/999", nil, 404, nil)
-	e.call("GET", "/cards/999/similar", nil, 404, nil)
+	e.call("GET", "/cards/999/duplicates", nil, 404, nil)
 	e.call("POST", "/cards", map[string]any{"data": json.RawMessage(`{"name": "A", "character_book": {}}`)}, 400, nil)
 	e.call("POST", "/cards", map[string]any{"slug": "Not A Slug", "data": json.RawMessage(`{"name": "A"}`)}, 422, nil)
 	e.call("POST", "/cards", map[string]any{"slug": "other", "data": json.RawMessage(`{"name": "A"}`)}, 409, nil)
@@ -203,9 +215,9 @@ func TestCardLinksAndExport(t *testing.T) {
 		CardID int64  `json:"card_id"`
 		Reason string `json:"reason"`
 	}
-	e.call("GET", path+"/similar", nil, 200, &matches)
+	e.call("GET", path+"/duplicates", nil, 200, &matches)
 	if len(matches) == 0 || matches[0].CardID != other.ID || matches[0].Reason != "content" {
-		t.Fatalf("similar = %+v", matches)
+		t.Fatalf("duplicates = %+v", matches)
 	}
 }
 
@@ -346,5 +358,18 @@ func TestLorebookCardsField(t *testing.T) {
 	e.call("GET", fmt.Sprintf("/cards/%d", c.ID), nil, 200, &card)
 	if card.Cards != nil {
 		t.Fatalf("a card lists cards: %v", card.Cards)
+	}
+}
+
+func TestEntityReportsItsLibrary(t *testing.T) {
+	e := newEnv(t)
+	c := e.createCard(`{"name": "Brakka"}`)
+	if c.LibraryID != library.DefaultLibrary {
+		t.Fatalf("created card in library %d", c.LibraryID)
+	}
+	var got entityResult
+	e.call("GET", fmt.Sprintf("/cards/%d", c.ID), nil, 200, &got)
+	if got.LibraryID != library.DefaultLibrary {
+		t.Fatalf("fetched card in library %d", got.LibraryID)
 	}
 }

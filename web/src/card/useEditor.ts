@@ -1,23 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { useBlocker } from "react-router";
+import { useState } from "react";
 import { api, ApiError, must, route, type Kind } from "../api/client";
-import { useToast } from "../shell/Toasts";
+import { entityQuery } from "../api/queries";
+import { useLeaveGuard } from "../shell/useLeaveGuard";
 import { changed, rebase, type Data, type Draft } from "./draft";
+import { toastError } from "../shell/Toasts";
+import { toast } from "sonner";
 
 /** useEditor loads a card or lorebook and holds its unsaved edits, its save, and the stale-save flow. */
 export function useEditor(kind: Kind, id: number) {
   const qc = useQueryClient();
-  const toast = useToast();
-  const entity = useQuery({
-    queryKey: [kind, id],
-    queryFn: async () => must(await api.GET(route(kind, "/cards/{id}"), { params: { path: { id } } })),
-  });
+  const entity = useQuery(entityQuery(kind, id));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [stale, setStale] = useState(false);
   const [comparing, setComparing] = useState(false);
   const dirty = changed(draft);
-  useLeaveGuard(dirty.size > 0);
+  const leaveGuard = useLeaveGuard(dirty.size > 0);
 
   const save = useMutation({
     mutationFn: async (d: Draft) =>
@@ -38,10 +36,10 @@ export function useEditor(kind: Kind, id: number) {
       });
       setStale(false);
       setComparing(false);
-      toast({ text: "Saved" });
+      toast.success("Saved");
     },
     meta: { toast: false },
-    onError: (e) => (e instanceof ApiError && e.status === 409 ? setStale(true) : toast({ text: e.message, error: true })),
+    onError: (e) => (e instanceof ApiError && e.status === 409 ? setStale(true) : toastError(e.message)),
   });
 
   const head = entity.data;
@@ -52,6 +50,14 @@ export function useEditor(kind: Kind, id: number) {
       const d = cur ?? { baseId: head.revision.id, base: headData, data: headData };
       return { ...d, data: { ...d.data, [key]: value } };
     });
+  // saveWith saves the draft with changes on top, as one step, such as a reviewed Forge proposal.
+  const saveWith = (changes: Data) => {
+    if (!head) return;
+    const d = draft ?? { baseId: head.revision.id, base: headData, data: headData };
+    const next = { ...d, data: { ...d.data, ...changes } };
+    setDraft(next);
+    save.mutate(next);
+  };
   const reload = () => {
     setDraft(null);
     setStale(false);
@@ -70,24 +76,7 @@ export function useEditor(kind: Kind, id: number) {
   };
   const use = (key: string) => setDraft((cur) => cur && { ...cur, data: { ...cur.data, [key]: headData[key] } });
 
-  return { entity, headData, data: draft?.data ?? headData, draft, setDraft, dirty, edit, save, stale, comparing, reload, compare, keep, use };
+  return { entity, leaveGuard, headData, data: draft?.data ?? headData, draft, setDraft, dirty, edit, save, saveWith, stale, comparing, reload, compare, keep, use };
 }
 
 export type Editor = ReturnType<typeof useEditor>;
-
-// useLeaveGuard asks before leaving the page while on is true: in the app
-// through the router, and on reload or close through the browser.
-function useLeaveGuard(on: boolean) {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => on && currentLocation.pathname !== nextLocation.pathname);
-  useEffect(() => {
-    if (blocker.state !== "blocked") return;
-    if (window.confirm("Leave without saving your edits?")) blocker.proceed();
-    else blocker.reset();
-  }, [blocker]);
-  useEffect(() => {
-    if (!on) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [on]);
-}

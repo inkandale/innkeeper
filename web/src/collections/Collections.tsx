@@ -3,6 +3,8 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { api, must, mustOk, thumb } from "../api/client";
 import { collectionsQuery } from "../api/queries";
+import { useConfirm } from "../shell/ConfirmDialog";
+import { useLibrary, withLibrary } from "../shell/library";
 import "./Collections.css";
 
 function nameFrom(e: FormEvent<HTMLFormElement>): string {
@@ -11,13 +13,15 @@ function nameFrom(e: FormEvent<HTMLFormElement>): string {
 }
 
 export function Collections() {
+  const [ask, dialog] = useConfirm();
   const qc = useQueryClient();
-  const list = useQuery(collectionsQuery);
+  const library = useLibrary();
+  const list = useQuery(collectionsQuery(library));
   const [renaming, setRenaming] = useState<number | null>(null);
   const onSuccess = () => qc.invalidateQueries({ queryKey: ["collections"] });
 
   const create = useMutation({
-    mutationFn: async (name: string) => must(await api.POST("/collections", { body: { name } })),
+    mutationFn: async (name: string) => must(await api.POST("/collections", { body: { name, library } })),
     onSuccess,
   });
   const rename = useMutation({
@@ -36,6 +40,10 @@ export function Collections() {
   return (
     <section className="page">
       <h1>Collections</h1>
+      <p className="muted">
+        A collection is a group of cards you pick by hand, such as one story's cast. A card can be in several. Unlike tags,
+        collections stay in Innkeeper and aren't sent to apps; unlike libraries, they don't split what apps sync.
+      </p>
       <form
         className="collection-new"
         onSubmit={(e) => {
@@ -50,7 +58,7 @@ export function Collections() {
       <div className="collections">
         {(list.data ?? []).map((c) => (
           <article key={c.id} className="collection">
-            <Link to={`/cards?f=${encodeURIComponent(`collection:${c.id}`)}`}>
+            <Link to={withLibrary(`/cards?f=${encodeURIComponent(`collection:${c.id}`)}`, library)}>
               <span className="mosaic">
                 {[0, 1, 2, 3].map((i) =>
                   c.avatars?.[i] ? <img key={i} src={thumb(c.avatars[i], 160)} alt="" loading="lazy" /> : <span key={i} />,
@@ -84,7 +92,15 @@ export function Collections() {
                 <button
                   className="button"
                   aria-label={`Delete ${c.name}`}
-                  onClick={() => confirm(`Delete ${c.name}? Its cards stay in the library.`) && remove.mutate(c.id)}
+                  onClick={() =>
+                    ask({
+                      title: `Delete ${c.name}?`,
+                      body: <p>Its cards stay in the library.</p>,
+                      confirmLabel: "Delete collection",
+                      danger: true,
+                      onConfirm: () => remove.mutate(c.id),
+                    })
+                  }
                 >
                   Delete
                 </button>
@@ -93,6 +109,7 @@ export function Collections() {
           </article>
         ))}
       </div>
+      {dialog}
     </section>
   );
 }

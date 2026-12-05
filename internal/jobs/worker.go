@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,23 @@ import (
 // Handler runs one job. Return nil when it is done, an error wrapping
 // ErrRetry to have it retried later, or any other error to fail it.
 type Handler func(ctx context.Context, r *Run) error
+
+// Once runs h for a job that must not run twice, such as one that costs the
+// owner money: a job claimed again after its worker died fails without
+// running, and every error is final, so running it again is the owner's
+// choice.
+func Once(h Handler) Handler {
+	return func(ctx context.Context, r *Run) error {
+		err := errors.New("the run was interrupted; start it again")
+		if r.Attempts <= 1 {
+			err = h(ctx, r)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrFinal, err)
+		}
+		return nil
+	}
+}
 
 // Schedule enqueues Kind every Every; see Queue.EnsureScheduled.
 type Schedule struct {
@@ -44,6 +62,8 @@ type Worker struct {
 	// Backoff is the delay before retry number attempt. Default 10s,
 	// doubling each attempt, at most 30m.
 	Backoff func(attempt int) time.Duration
+	// Metrics, if set, records each job that succeeds or fails.
+	Metrics *Metrics
 
 	id   string
 	wake chan struct{}
@@ -55,9 +75,22 @@ type Run struct {
 	q      *Queue
 	worker string
 	lease  time.Duration
+	log    *slog.Logger
 
 	mu       sync.Mutex
 	progress json.RawMessage
+	cards    int
+}
+
+// Log adds a line to the job's log, where the owner reads it on the job's
+// page. Level is info, warn, or error. A line that can't be saved goes to
+// the worker's log instead, since logging never fails a job.
+func (r *Run) Log(level, message string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.q.AppendLog(ctx, r.ID, level, message); err != nil && r.log != nil {
+		r.log.Warn("save job log line", "err", err, "message", message)
+	}
 }
 
 // SetProgress records the job's progress. It is saved with the next lease
@@ -68,22 +101,49 @@ func (r *Run) SetProgress(p json.RawMessage) {
 	r.mu.Unlock()
 }
 
-func (r *Run) currentProgress() json.RawMessage {
+// AddCardsChanged counts n more cards the job changed. Like progress, it is
+// saved with the next lease renewal, checkpoint, or finish.
+func (r *Run) AddCardsChanged(n int) {
+	r.mu.Lock()
+	r.cards += n
+	r.mu.Unlock()
+}
+
+// Cards is how many cards the job has changed, counting earlier attempts.
+func (r *Run) Cards() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.progress
+	return r.cards
+}
+
+// runState is what a run saves with each renewal and at its finish.
+type runState struct {
+	progress json.RawMessage
+	cards    int
+}
+
+func (r *Run) current() runState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return runState{r.progress, r.cards}
 }
 
 // SaveProgress saves the current progress now, for a job whose watchers
 // shouldn't wait for the next lease renewal.
 func (r *Run) SaveProgress(ctx context.Context) error {
-	return r.q.touch(ctx, &r.Job, r.worker, r.lease, r.currentProgress(), nil)
+	return r.q.touch(ctx, r.q.pool, &r.Job, r.worker, r.lease, r.current(), nil)
 }
 
 // SaveCheckpoint saves where a retry should resume, along with the current
 // progress. The retry finds it in Run.Checkpoint.
 func (r *Run) SaveCheckpoint(ctx context.Context, cp json.RawMessage) error {
-	return r.q.touch(ctx, &r.Job, r.worker, r.lease, r.currentProgress(), cp)
+	return r.q.touch(ctx, r.q.pool, &r.Job, r.worker, r.lease, r.current(), cp)
+}
+
+// SaveCheckpointTx is SaveCheckpoint inside the caller's transaction, so the
+// checkpoint commits with the work done before it.
+func (r *Run) SaveCheckpointTx(ctx context.Context, tx pgx.Tx, cp json.RawMessage) error {
+	return r.q.touch(ctx, tx, &r.Job, r.worker, r.lease, r.current(), cp)
 }
 
 func backoff(attempt int) time.Duration {
@@ -223,8 +283,10 @@ func (w *Worker) maintain(ctx context.Context) {
 
 func (w *Worker) execute(ctx context.Context, j *Job) {
 	log := w.Log.With("job", j.ID, "kind", j.Kind, "attempt", j.Attempts)
-	run := &Run{Job: *j, q: w.Queue, worker: w.id, lease: w.Lease, progress: j.Progress}
-	hctx, cancel := context.WithCancelCause(ctx)
+	run := &Run{Job: *j, q: w.Queue, worker: w.id, lease: w.Lease, log: log, progress: j.Progress, cards: j.CardsChanged}
+	run.Log("info", fmt.Sprintf("Attempt %d of %d started", j.Attempts, j.MaxAttempts))
+	// Jobs the handler enqueues are automatic.
+	hctx, cancel := context.WithCancelCause(context.WithValue(ctx, inJobKey{}, true))
 	defer cancel(nil)
 	stop := make(chan struct{})
 	var beat sync.WaitGroup
@@ -235,13 +297,15 @@ func (w *Worker) execute(ctx context.Context, j *Job) {
 
 	if errors.Is(err, ErrLeaseLost) || errors.Is(context.Cause(hctx), ErrLeaseLost) {
 		log.Warn("job lease lost: cancelled or taken by another worker", "err", err)
+		run.Log("warn", "This worker lost the job: it was cancelled, or its lease ran out and another worker took it")
 		return
 	}
 	o := outcome{status: StatusSucceeded}
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrFinal):
-		o = outcome{status: StatusFailed, err: err.Error()}
+		// The marker is for the worker; the owner reads the reason alone.
+		o = outcome{status: StatusFailed, err: strings.TrimPrefix(err.Error(), ErrFinal.Error()+": ")}
 	case ctx.Err() != nil:
 		o = outcome{status: StatusQueued, err: "worker stopped", refund: true}
 	case errors.Is(err, ErrRetry) && j.Attempts < j.MaxAttempts:
@@ -249,10 +313,27 @@ func (w *Worker) execute(ctx context.Context, j *Job) {
 	default:
 		o = outcome{status: StatusFailed, err: err.Error()}
 	}
-	// ctx may already be cancelled, and the job must still be released.
-	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	// ctx may already be cancelled, and the job must still be released. Until
+	// the lease runs out no other worker takes the job, so retry until then
+	// rather than let it run again.
+	// ponytail: a database down for longer than the lease still reruns the job.
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), w.Lease)
 	defer fcancel()
-	if err := w.Queue.finish(fctx, j, w.id, run.currentProgress(), o); err != nil {
+	st := run.current()
+	for {
+		err = w.Queue.finish(fctx, j, w.id, st, o)
+		if err == nil || errors.Is(err, ErrLeaseLost) {
+			break
+		}
+		log.Warn("finish job, retrying", "err", err)
+		select {
+		case <-fctx.Done():
+		case <-time.After(time.Second):
+			continue
+		}
+		break
+	}
+	if err != nil {
 		if errors.Is(err, ErrLeaseLost) {
 			log.Warn("job lease lost: cancelled or taken by another worker", "err", err)
 			return
@@ -260,7 +341,32 @@ func (w *Worker) execute(ctx context.Context, j *Job) {
 		log.Error("finish job", "err", err)
 		return
 	}
+	if w.Metrics != nil && o.status != StatusQueued {
+		w.Metrics.observe(j, o.status, st.cards)
+	}
 	log.Info("job ended", "status", o.status, "err", o.err)
+	run.Log(o.logLevel(), o.String())
+}
+
+// logLevel is the job log level for how a run ended.
+func (o outcome) logLevel() string {
+	switch {
+	case o.status == StatusFailed:
+		return "error"
+	case o.err != "":
+		return "warn"
+	}
+	return "info"
+}
+
+func (o outcome) String() string {
+	switch {
+	case o.status == StatusQueued && o.err != "":
+		return "Stopped, to run again: " + o.err
+	case o.err != "":
+		return "Failed: " + o.err
+	}
+	return "Succeeded"
 }
 
 func safeCall(ctx context.Context, h Handler, r *Run) (err error) {
@@ -285,13 +391,14 @@ func (w *Worker) heartbeat(ctx context.Context, cancel context.CancelCauseFunc, 
 			return
 		case <-t.C:
 		}
-		err := r.q.touch(ctx, &r.Job, r.worker, r.lease, r.currentProgress(), nil)
+		err := r.q.touch(ctx, r.q.pool, &r.Job, r.worker, r.lease, r.current(), nil)
 		if errors.Is(err, ErrLeaseLost) {
 			cancel(ErrLeaseLost)
 			return
 		}
 		if err != nil && ctx.Err() == nil {
 			w.Log.Warn("renew job lease", "job", r.ID, "err", err)
+			r.Log("warn", "Renewing the lease failed: "+err.Error())
 		}
 	}
 }

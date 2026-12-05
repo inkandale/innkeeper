@@ -3,29 +3,45 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/inkandale/innkeeper/internal/libsettings"
+	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/tier"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 type settings struct {
-	Theme          string `json:"theme" doc:"The selected theme plugin, or empty for the default theme."`
-	OnboardingDone bool   `json:"onboarding_done" doc:"Whether the owner finished or skipped the setup wizard."`
-	ScoreInstance  *int64 `json:"score_instance" doc:"The enrich instance whose values the library grid, filters, and sort use, or null. When null and exactly one enrich instance exists, that one is used."`
+	Version          string `json:"version" readOnly:"true" doc:"Innkeeper's version."`
+	Theme            string `json:"theme" doc:"The selected theme plugin, or empty for the default theme."`
+	OnboardingDone   bool   `json:"onboarding_done" doc:"Whether the owner finished or skipped the setup wizard."`
+	VectorInstance   *int64 `json:"vector_instance" doc:"The enrich instance whose card vectors similar cards and semantic search read. When none is chosen, the only working enrich instance that makes vectors is used and reported here; null when there are none or several."`
+	VectorsAvailable bool   `json:"vectors_available" readOnly:"true" doc:"Whether this install has pgvector. Without it, similar cards rank by tags and semantic search is off."`
+	// The hide job's defaults; see GET /libraries/{id}/settings.
+	Duplicates        string `json:"duplicates" enum:"off,exact,near"`
+	DuplicateDistance int    `json:"duplicate_distance"`
+	DuplicateKeep     string `json:"duplicate_keep" enum:"best,oldest,newest"`
+	DuplicateDecide   *int64 `json:"duplicate_decide"`
 }
 
 type settingsOut struct{ Body settings }
 
 type patchSettingsIn struct {
 	Body struct {
-		Theme          *string    `json:"theme,omitempty" doc:"An installed theme plugin's name, or empty for the default theme."`
-		OnboardingDone *bool      `json:"onboarding_done,omitempty" doc:"true once the owner finishes or skips the setup wizard; false shows it again."`
-		ScoreInstance  optionalID `json:"score_instance,omitempty" doc:"An enrich instance's ID, or null to clear it."`
+		Theme          *string         `json:"theme,omitempty" doc:"An installed theme plugin's name, or empty for the default theme."`
+		OnboardingDone *bool           `json:"onboarding_done,omitempty" doc:"true once the owner finishes or skips the setup wizard; false shows it again."`
+		VectorInstance optional[int64] `json:"vector_instance,omitempty" doc:"An enrich instance that offers vector.query. Null returns to automatic: the only working vector instance is still used, and with several, none is."`
+		// Null clears a setting: duplicates off, distance 3, keep best, no decide instance.
+		HideOptionsIn
 	}
 }
 
@@ -48,14 +64,35 @@ func (s *Server) settings(ctx context.Context) (*settingsOut, error) {
 	if err != nil {
 		return nil, s.fail(err)
 	}
-	out := &settingsOut{Body: settings{Theme: name, OnboardingDone: done == "true"}}
-	// A deleted instance, or one whose plugin no longer enriches, reads as unset.
-	score, _, err := s.scoreSetting(ctx)
+	out := &settingsOut{Body: settings{Version: s.Version, Theme: name, OnboardingDone: done == "true"}}
+	if id, err := s.Registry.VectorInstance(ctx); err != nil {
+		return nil, s.fail(err)
+	} else if id != 0 {
+		out.Body.VectorInstance = &id
+	}
+	if out.Body.VectorsAvailable, err = s.Lib.HasVectors(ctx); err != nil {
+		return nil, s.fail(err)
+	}
+	// Without pgvector nothing reads the vector instance, so don't offer it.
+	if !out.Body.VectorsAvailable {
+		out.Body.VectorInstance = nil
+	}
+	b := &out.Body
+	dups, err := libsettings.Duplicates.Core(ctx, s.libSettings())
 	if err != nil {
 		return nil, s.fail(err)
 	}
-	if score != nil {
-		out.Body.ScoreInstance = &score.ID
+	dist, err := libsettings.DuplicateDistance.Core(ctx, s.libSettings())
+	if err != nil {
+		return nil, s.fail(err)
+	}
+	keep, err := libsettings.DuplicateKeep.Core(ctx, s.libSettings())
+	if err != nil {
+		return nil, s.fail(err)
+	}
+	b.Duplicates, b.DuplicateDistance, b.DuplicateKeep = *dups, *dist, *keep
+	if b.DuplicateDecide, err = libsettings.DuplicateDecide.Core(ctx, s.libSettings()); err != nil {
+		return nil, s.fail(err)
 	}
 	return out, nil
 }
@@ -83,10 +120,14 @@ func (s *Server) settingsRoutes(api huma.API) {
 					return nil, s.fail(err)
 				}
 			}
-			if in.Body.ScoreInstance.Sent {
-				if err := s.setScoreInstance(ctx, in.Body.ScoreInstance.ID); err != nil {
+			if in.Body.VectorInstance.Sent {
+				if err := s.setVectorInstance(ctx, in.Body.VectorInstance.Value); err != nil {
 					return nil, err
 				}
+			}
+			b := in.Body
+			if err := b.HideOptionsIn.set(ctx, s, nil); err != nil {
+				return nil, err
 			}
 			return s.settings(ctx)
 		})
@@ -100,10 +141,34 @@ func (s *Server) settingsRoutes(api huma.API) {
 		})
 }
 
-// fileRoutes serve theme stylesheets and plugin icons. They're public: the
-// login page uses themes too, and neither holds anything secret.
+// setVectorInstance stores the vector instance. Nil returns to automatic,
+// not off: with exactly one working vector instance core still uses it.
+// Setting one deletes every other instance's vectors, so the install holds
+// one set; clearing keeps them. The setting is saved first, so a failure
+// before the delete leaves only unreachable rows, never no vectors.
+func (s *Server) setVectorInstance(ctx context.Context, id *int64) error {
+	if id == nil {
+		return s.fail(s.Registry.SetSetting(ctx, plugins.VectorInstanceKey, ""))
+	}
+	// Choosing an instance deletes the others' vectors, which a write token may not do.
+	if !callerTier(ctx).Allows(tier.Destructive) {
+		return huma.Error403Forbidden("choosing a vector instance deletes the other instances' vectors and needs a destructive credential")
+	}
+	if _, err := s.Registry.InstanceOffering(ctx, s.Plugins, *id, protocol.MethodVectorQuery); err != nil {
+		return s.fail(err)
+	}
+	if err := s.Registry.SetSetting(ctx, plugins.VectorInstanceKey, strconv.FormatInt(*id, 10)); err != nil {
+		return s.fail(err)
+	}
+	return s.fail(s.Lib.DeleteVectorsExcept(ctx, *id))
+}
+
+// fileRoutes serve theme stylesheets, plugin icons, and plugin ui bundles.
+// They're public: the login page uses themes too, a sandboxed frame sends no
+// cookie, and none holds anything secret.
 func (s *Server) fileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /plugins/{name}/icon", s.serveIcon)
+	mux.HandleFunc("GET /plugin-ui/{name}/{path...}", s.serveUIFile)
 	mux.HandleFunc("GET /theme.css", func(w http.ResponseWriter, r *http.Request) {
 		name, err := s.Registry.Theme(r.Context())
 		if err != nil {
@@ -190,4 +255,47 @@ func servePluginFile(w http.ResponseWriter, r *http.Request, dir, rel string) er
 	}
 	http.ServeContent(w, r, "", st.ModTime(), f)
 	return nil
+}
+
+// serveUIFile writes a file of the plugin's ui bundle. The CSP names the
+// bundle's own URL since 'self' can't be relied on in an opaque-origin frame,
+// and a bare origin would let the bundle load the app's other scripts.
+func (s *Server) serveUIFile(w http.ResponseWriter, r *http.Request) {
+	m := s.Registry.Manifests()[r.PathValue("name")]
+	rel := r.PathValue("path")
+	if m == nil || m.UI == nil || !filepath.IsLocal(rel) {
+		http.NotFound(w, r)
+		return
+	}
+	// The host goes into a header, so only characters a host can hold get through (net/http blanks some bad ones).
+	if r.Host == "" || strings.IndexFunc(r.Host, func(c rune) bool { return !isHostChar(c) }) >= 0 {
+		http.Error(w, "bad host", http.StatusBadRequest)
+		return
+	}
+	scheme := "http"
+	if s.secureCookies(r.Context()) {
+		scheme = "https"
+	}
+	base := scheme + "://" + r.Host + "/api/plugin-ui/" + m.Name + "/"
+	w.Header().Set("Content-Security-Policy", fmt.Sprintf("sandbox allow-scripts; default-src 'none'; script-src %[1]s; "+
+		"style-src %[1]s 'unsafe-inline'; img-src %[1]s data:; font-src %[1]s; connect-src 'none'; frame-ancestors 'self'", base))
+	// Without a type, nosniff makes browsers refuse scripts and styles; octet-stream keeps sniffing out of it.
+	contentType := mime.TypeByExtension(filepath.Ext(rel))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if err := servePluginFile(w, r, filepath.Join(m.Dir, filepath.Dir(m.UI.Entry)), rel); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.Log.Error("open plugin ui file", "plugin", m.Name, "err", err)
+		}
+		http.NotFound(w, r)
+	}
+}
+
+func isHostChar(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune(".-:[]", c)
 }

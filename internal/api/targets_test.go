@@ -17,6 +17,7 @@ import (
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/targets"
+	"github.com/inkandale/innkeeper/internal/tier"
 	"github.com/inkandale/innkeeper/protocol"
 )
 
@@ -25,7 +26,7 @@ import (
 func (e *testEnv) target() (int64, string) {
 	e.t.Helper()
 	dir := e.t.TempDir()
-	id, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: "Target",
+	id, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: new("Target"),
 		Config: map[string]any{"dir": dir}})
 	if err != nil {
 		e.t.Fatal(err)
@@ -167,7 +168,7 @@ func TestBindingRequestChecks(t *testing.T) {
 func TestLorebookPushRoutes(t *testing.T) {
 	e := newEnv(t)
 	dir := t.TempDir()
-	inst, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: "Target",
+	inst, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: new("Target"),
 		Config: map[string]any{"dir": dir, "lorebooks": "standalone"}})
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +215,7 @@ func TestBulkLorebookPush(t *testing.T) {
 	embedded, _ := e.target() // the fake keeps lorebooks inside cards
 	e.call("POST", "/pushes", body(embedded), 400, nil)
 
-	standalone, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: "Standalone",
+	standalone, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: new("Standalone"),
 		Config: map[string]any{"dir": t.TempDir(), "lorebooks": "standalone"}})
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +283,7 @@ func TestBindRoutes(t *testing.T) {
 
 func TestImportRefusesAnApp(t *testing.T) {
 	e := newEnv(t)
-	inst, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "target", Name: "App",
+	inst, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "target", Name: new("App"),
 		Config: map[string]any{"dir": t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +345,7 @@ func (e *testEnv) upstream(args ...string) (int64, string) {
 	up.Command = append([]string{up.Command[0], "-caps=pull", "-name=upstream"}, args...)
 	e.manifests["upstream"] = &up
 	dir := e.t.TempDir()
-	id, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "upstream", Name: "Sites",
+	id, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "upstream", Name: new("Sites"),
 		Config: map[string]any{"dir": dir, "fields": []string{"name", "first_mes"}, "lorebooks": "standalone"}})
 	if err != nil {
 		e.t.Fatal(err)
@@ -375,6 +376,41 @@ func (e *testEnv) sitePage(dir, ref, firstMes string) {
 	}
 	if err := os.WriteFile(page, raw, 0o644); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+func TestEditingACardSettlesItsSourceUpdate(t *testing.T) {
+	e := newEnv(t)
+	_, dir := e.upstream()
+	c := e.followedCard(dir, "vyr", "Begone.")
+	e.call("POST", fmt.Sprintf("/cards/%d/source-check", c.ID), nil, 200, nil)
+	e.call("PUT", fmt.Sprintf("/cards/%d", c.ID), map[string]any{"base_revision_id": c.Revision.ID,
+		"data": map[string]any{"name": "Vyr", "first_mes": "Who wakes me now?"}}, 200, nil)
+	var ch targets.Changes
+	e.call("GET", "/sync/changes?state=update", nil, 200, &ch)
+	if len(ch.Rows) != 0 {
+		t.Fatalf("updates after the edit = %+v", ch.Rows)
+	}
+}
+
+func TestDismissingGoneSourcesRoute(t *testing.T) {
+	e := newEnv(t)
+	e.upstream()
+	var c entityOut
+	e.call("POST", "/cards", map[string]any{"data": map[string]any{"name": "Vyr"}}, 201, &c)
+	if _, err := e.s.Lib.Cards.AddSource(context.Background(), c.ID, library.Source{Kind: "fake", Ref: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	e.call("POST", fmt.Sprintf("/cards/%d/source-check", c.ID), nil, 200, nil)
+	var ch targets.Changes
+	e.call("GET", "/sync/changes", nil, 200, &ch)
+	if len(ch.Gone) != 1 || ch.Gone[0].ID != c.ID {
+		t.Fatalf("gone = %+v", ch.Gone)
+	}
+	e.call("POST", "/sync/gone/dismiss", map[string]any{"before": ch.Gone[0].GoneAt}, 204, nil)
+	e.call("GET", "/sync/changes", nil, 200, &ch)
+	if len(ch.Gone) != 0 {
+		t.Fatalf("gone after dismissing = %+v", ch.Gone)
 	}
 }
 
@@ -546,5 +582,25 @@ func TestArchiveUnpublishDeletesTheAppCopy(t *testing.T) {
 	e.call("GET", path+"/bindings", nil, 200, &list)
 	if got, _ := e.s.Lib.Cards.Get(context.Background(), c.ID); got.ArchivedAt == nil || len(list) != 0 {
 		t.Fatalf("archived_at = %v, bindings = %+v", got.ArchivedAt, list)
+	}
+}
+
+// The owner setting up an app needs the reason it can't be reached. A
+// plugin's error text can name files on the server, so read-tier callers
+// still get only the plugin's name.
+func TestAppErrorReasonShowsOnlyToDestructiveCallers(t *testing.T) {
+	e := newEnv(t)
+	inst, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "target", Name: new("App"),
+		Config: map[string]any{"dir": t.TempDir(), "fail_list": "retryable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/instances/%d/cards", inst)
+	if r := e.call("GET", path, nil, 503, nil); !strings.Contains(string(r.Body), "target is unavailable: app unavailable") {
+		t.Fatalf("destructive caller: %s", r)
+	}
+	r := e.send("GET", path, nil, "Authorization", "Bearer "+e.tokenWith(tier.Read))
+	if r.Status != 503 || strings.Contains(string(r.Body), "app unavailable") || !strings.Contains(string(r.Body), "target is unavailable") {
+		t.Fatalf("read caller: %s", r)
 	}
 }

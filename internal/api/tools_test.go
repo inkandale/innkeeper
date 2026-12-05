@@ -53,7 +53,7 @@ func TestPluginTools(t *testing.T) {
 // A plugin that hangs listing its tools mustn't hold up everyone else's.
 func TestHungPluginTools(t *testing.T) {
 	e := newEnv(t)
-	if _, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: "Hung",
+	if _, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "fake", Name: new("Hung"),
 		Config: map[string]any{"hang_tools": true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -72,5 +72,17 @@ func TestHungPluginTools(t *testing.T) {
 		if len(list) == 0 {
 			t.Fatal("the working instances' tools are missing")
 		}
+	}
+}
+
+func TestToolCallOnAnInstanceWithoutMCPIsBadRequest(t *testing.T) {
+	e := newEnv(t)
+	vault, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "vault", Name: new("Vault")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := e.call("POST", fmt.Sprintf("/instances/%d/tools/echo", vault), map[string]any{"arguments": map[string]any{}}, 400, nil)
+	if !strings.Contains(string(r.Body), "can't mcp") {
+		t.Fatalf("body = %s", r)
 	}
 }

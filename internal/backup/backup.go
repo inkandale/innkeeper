@@ -33,13 +33,14 @@ var Types = []Type{Assets, Config}
 // tables lists each type's tables in load order. Jobs, tokens, sessions and
 // OAuth grants are never backed up.
 var tables = map[Type][]string{
-	Assets: {"blob", "card", "card_revision", "lorebook", "lorebook_revision", "card_lorebook",
-		"collection", "collection_card", "card_source", "lorebook_source", "enrichment"},
-	Config: {"plugin_instance", "setting", "binding", "push"},
+	Assets: {"blob", "library", "library_setting", "card", "card_revision", "lorebook", "lorebook_revision", "card_lorebook",
+		"collection", "saved_search", "rule", "rule_library", "collection_card", "card_source", "lorebook_source", "enrichment"},
+	Config: {"plugin_source", "plugin_install", "plugin_instance", "setting", "binding", "push"},
 }
 
-// referencedBlobs limits the blob copy to avatars of revisions. Revisions are
-// never deleted, so their files can't vanish mid-backup.
+// referencedBlobs limits the blob copy to avatars of revisions. Deleting a
+// library deletes revisions, so an assets backup holds off blob cleanup until
+// it has copied the files.
 const referencedBlobs = `sha256 IN (SELECT avatar_blob FROM card_revision UNION SELECT avatar_blob FROM lorebook_revision)`
 
 const timeFormat = "20060102T150405.000000Z"
@@ -49,8 +50,9 @@ type Manifest struct {
 	Format        int              `json:"format"`
 	Type          Type             `json:"type"`
 	CreatedAt     time.Time        `json:"created_at"`
-	Schema        string           `json:"schema"` // latest applied migration
-	Tables        map[string]int64 `json:"tables"` // rows per table
+	Schema        string           `json:"schema"`            // latest applied migration
+	Version       string           `json:"version,omitempty"` // the Innkeeper release that wrote it
+	Tables        map[string]int64 `json:"tables"`            // rows per table
 	Blobs         []string         `json:"blobs,omitempty"`
 	PluginSchemas []string         `json:"plugin_schemas,omitempty"`
 	SecretsCheck  string           `json:"secrets_check,omitempty"`
@@ -62,6 +64,7 @@ type Options struct {
 	Store       *blobstore.Store
 	Box         *secrets.Box // nil skips secrets_check
 	Keep        int          // backups of the type to keep; 0 doesn't prune
+	Version     string       // the running Innkeeper's version, recorded in the manifest
 	Log         *slog.Logger // BackupHandler's; nil logs to slog.Default
 }
 
@@ -101,7 +104,7 @@ func Write(ctx context.Context, pool *pgxpool.Pool, t Type, o Options) (Info, er
 	if err := removeParts(typeDir); err != nil {
 		return Info{}, err
 	}
-	m := Manifest{Format: 1, Type: t, CreatedAt: time.Now().UTC(), Tables: map[string]int64{}}
+	m := Manifest{Format: 1, Type: t, CreatedAt: time.Now().UTC(), Version: o.Version, Tables: map[string]int64{}}
 	name := string(t) + "-" + m.CreatedAt.Format(timeFormat)
 	final := filepath.Join(typeDir, name)
 	part := final + ".part"
@@ -111,10 +114,17 @@ func Write(ctx context.Context, pool *pgxpool.Pool, t Type, o Options) (Info, er
 	if err := os.Mkdir(filepath.Join(part, "tables"), 0o700); err != nil {
 		return Info{}, err
 	}
+	if t == Assets {
+		// Blob cleanup and restore take this lock exclusively, so the listed
+		// files stay until they are copied, even if their revisions are deleted.
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared(hashtext('innkeeper-restore'))`); err != nil {
+			return Info{}, err
+		}
+		defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock_shared(hashtext('innkeeper-restore'))`)
+	}
 	if err := snapshot(ctx, conn, t, o, part, &m); err != nil {
 		return Info{}, err
 	}
-	// After the snapshot ends: revisions are immutable, so listed blobs stay.
 	for _, sha := range m.Blobs {
 		src, err := o.Store.Path(sha)
 		if err != nil {
@@ -159,6 +169,10 @@ func snapshot(ctx context.Context, conn *pgxpool.Conn, t Type, o Options, part s
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Copying a big table may rightly take longer than a query may.
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+		return err
+	}
 	if err := tx.QueryRow(ctx, `SELECT max(name) FROM schema_migration`).Scan(&m.Schema); err != nil {
 		return err
 	}

@@ -9,7 +9,7 @@ type (
 	Snapshot        = wire.Snapshot
 	ReconcileItem   = wire.ReconcileItem
 	Candidate       = wire.Candidate
-	Option          = wire.Option
+	ResolveOption   = wire.ResolveOption
 	Comparison      = wire.Comparison
 	AvatarDiff      = wire.AvatarDiff
 	Resolution      = wire.Resolution
@@ -24,6 +24,7 @@ type (
 	ChangeRow       = wire.ChangeRow
 	Changes         = wire.Changes
 	ChangesFilter   = wire.ChangesFilter
+	GoneSource      = wire.GoneSource
 )
 
 const (
@@ -32,11 +33,12 @@ const (
 	ApplyNone     = wire.ApplyNone
 	SyncKind      = wire.SyncKind
 
-	ChangeDiffers     = wire.ChangeDiffers
-	ChangeBothChanged = wire.ChangeBothChanged
-	ChangeAhead       = wire.ChangeAhead
-	ChangeMissing     = wire.ChangeMissing
-	ChangeError       = wire.ChangeError
-	ChangeNew         = wire.ChangeNew
-	ChangeUpdate      = wire.ChangeUpdate
+	ChangeDiffers       = wire.ChangeDiffers
+	ChangeBothChanged   = wire.ChangeBothChanged
+	ChangeRemoteChanged = wire.ChangeRemoteChanged
+	ChangeAhead         = wire.ChangeAhead
+	ChangeMissing       = wire.ChangeMissing
+	ChangeError         = wire.ChangeError
+	ChangeNew           = wire.ChangeNew
+	ChangeUpdate        = wire.ChangeUpdate
 )

@@ -6,18 +6,24 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/inkandale/innkeeper/internal/blobstore"
+	"github.com/inkandale/innkeeper/internal/bulk"
+	"github.com/inkandale/innkeeper/internal/enrich"
 	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/secrets"
+	iservices "github.com/inkandale/innkeeper/internal/services"
+	"github.com/inkandale/innkeeper/internal/targets"
 	"github.com/inkandale/innkeeper/internal/testdb"
 	"github.com/inkandale/innkeeper/internal/testutil"
 	"github.com/inkandale/innkeeper/protocol"
@@ -59,13 +65,15 @@ func setupCaps(t *testing.T, caps []string, args ...string) *env {
 	reg := plugins.New(pool, map[string]*protocol.Manifest{"fake": m}, store, box)
 	q := jobs.New(pool)
 	runs := pluginhost.NewRuns(quiet)
-	im := New(lib, reg, q, runs, quiet)
-	mgr := pluginhost.NewManager(runs.Handle, time.Minute, quiet)
+	// As the worker wires it, so plugin calls go through the real broker.
+	broker := &iservices.Broker{Registry: reg, Runs: runs}
+	mgr := pluginhost.NewManager(broker.Handle(runs.Handle), time.Minute, quiet)
+	broker.Plugins = mgr
 	t.Cleanup(mgr.Close)
-	im.Plugins = mgr
+	im := New(lib, reg, q, mgr, runs, targets.New(pool, lib, reg, mgr, quiet), quiet)
 
 	w := &jobs.Worker{Queue: q, Log: quiet, Poll: 50 * time.Millisecond,
-		Backoff: func(int) time.Duration { return 0 }, Handlers: map[string]jobs.Handler{Kind: im.Run, IngestKind: im.Run, DetectKind: im.RunDetect}}
+		Backoff: func(int) time.Duration { return 0 }, Handlers: map[string]jobs.Handler{Kind: im.Run, DetectKind: im.RunDetect}}
 	wctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- w.Run(wctx) }()
@@ -76,7 +84,7 @@ func setupCaps(t *testing.T, caps []string, args ...string) *env {
 		}
 	})
 
-	inst, err := reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: "Fake"})
+	inst, err := reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: new("Fake")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +94,13 @@ func setupCaps(t *testing.T, caps []string, args ...string) *env {
 // run imports with params and returns the finished job and its progress.
 func (e *env) run(t *testing.T, params string) (jobs.Job, progress) {
 	t.Helper()
+	return e.runPayload(t, Payload{Params: json.RawMessage(params)})
+}
+
+func (e *env) runPayload(t *testing.T, payload Payload) (jobs.Job, progress) {
+	t.Helper()
 	ctx := context.Background()
-	j, err := e.q.Enqueue(ctx, jobs.Spec{Kind: Kind, InstanceID: &e.inst, Payload: Payload{Params: json.RawMessage(params)}})
+	j, err := e.q.Enqueue(ctx, jobs.Spec{Kind: Kind, InstanceID: &e.inst, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +155,8 @@ func TestImportCards(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	j, p := e.run(t, `{"cards": 3, "book": true, "avatar": true, "lorebooks": 1}`)
-	if j.Status != jobs.StatusSucceeded || p.Imported != 4 || p.Done != 3 || p.Total != 3 {
-		t.Fatalf("job %s, progress %+v", j.Status, p)
+	if j.Status != jobs.StatusSucceeded || p.Imported != 4 || p.Done != 3 || p.Total != 3 || j.CardsChanged != 3 {
+		t.Fatalf("job %s, %d cards changed, progress %+v", j.Status, j.CardsChanged, p)
 	}
 	if n := e.count(t, "card"); n != 3 {
 		t.Fatalf("%d cards, want 3", n)
@@ -174,9 +187,9 @@ func TestImportCards(t *testing.T) {
 	}
 
 	// Importing the same items again adds nothing.
-	_, p = e.run(t, `{"cards": 3, "book": true, "avatar": true, "lorebooks": 1}`)
-	if p.Imported != 0 || p.Skipped != 4 || e.count(t, "card") != 3 {
-		t.Fatalf("re-import progress %+v", p)
+	j, p = e.run(t, `{"cards": 3, "book": true, "avatar": true, "lorebooks": 1}`)
+	if p.Imported != 0 || p.Skipped != 4 || e.count(t, "card") != 3 || j.CardsChanged != 0 {
+		t.Fatalf("re-import: %d cards changed, progress %+v", j.CardsChanged, p)
 	}
 }
 
@@ -239,31 +252,123 @@ func TestCancelledStartLeavesInstanceWorking(t *testing.T) {
 	}
 }
 
-func TestCatalogIngestResumes(t *testing.T) {
-	e := setupCaps(t, []string{"catalog"})
+// hideJobs returns the payloads of the queued hide jobs.
+func (e *env) hideJobs(t *testing.T) []bulk.HidePayload {
+	t.Helper()
+	rows, err := e.pool.Query(context.Background(), `SELECT payload FROM job WHERE kind = $1 ORDER BY id`, bulk.HideKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raws, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]bulk.HidePayload, len(raws))
+	for i, raw := range raws {
+		if err := json.Unmarshal(raw, &out[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+func TestImportQueuesHideWhenLibraryHidesDuplicates(t *testing.T) {
+	e := setup(t)
 	ctx := context.Background()
-	inst, err := e.reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: "Archive",
-		Config: map[string]any{"crash_ingest_at": 1, "emit_during_ingest": true}})
+	if err := e.lib.SetLibrarySetting(ctx, library.DefaultLibrary, "duplicates", `"near"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.lib.SetLibrarySetting(ctx, library.DefaultLibrary, "duplicate_keep", `"oldest"`); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t, `{"cards": 2}`)
+	got := e.hideJobs(t)
+	want := []bulk.HidePayload{{Library: library.DefaultLibrary, Duplicates: "near", Distance: 3, Keep: "oldest"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("hide jobs = %+v, want %+v", got, want)
+	}
+
+	// Importing the same cards again changes none, so nothing more is queued.
+	e.run(t, `{"cards": 2}`)
+	if got := e.hideJobs(t); len(got) != 1 {
+		t.Fatalf("re-import queued hide jobs %+v", got)
+	}
+}
+
+func TestImportsJoinTheQueuedHideJob(t *testing.T) {
+	e := setup(t)
+	if err := e.lib.SetLibrarySetting(context.Background(), library.DefaultLibrary, "duplicates", `"near"`); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t, `{"cards": 2}`)
+	e.run(t, `{"cards": 4}`)
+	if got := e.hideJobs(t); len(got) != 1 {
+		t.Fatalf("two imports queued hide jobs %+v, want one", got)
+	}
+}
+
+func TestImportQueuesNoHideWithDuplicatesOff(t *testing.T) {
+	e := setup(t)
+	e.run(t, `{"cards": 2}`)
+	if got := e.hideJobs(t); len(got) != 0 {
+		t.Fatalf("hide jobs = %+v, want none", got)
+	}
+}
+
+// enrichJobs are the queued enrich jobs' instances and payloads.
+func (e *env) enrichJobs(t *testing.T) (instances []int64, payloads []enrich.Payload) {
+	t.Helper()
+	rows, err := e.pool.Query(context.Background(), `SELECT instance_id, payload FROM job WHERE kind = $1 ORDER BY id`, enrich.Kind)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := e.q.Enqueue(ctx, jobs.Spec{Kind: IngestKind, InstanceID: &inst})
+	defer rows.Close()
+	for rows.Next() {
+		var inst int64
+		var raw json.RawMessage
+		var p enrich.Payload
+		if err := rows.Scan(&inst, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		instances, payloads = append(instances, inst), append(payloads, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return instances, payloads
+}
+
+func TestImportQueuesEnrichForPluginThatScoresOnImport(t *testing.T) {
+	e := setupCaps(t, []string{protocol.CapabilityImport, protocol.CapabilityEnrich}, "-mode=enrich-on-import")
+	e.run(t, `{"cards": 3}`)
+	var cards []int64
+	rows, err := e.pool.Query(context.Background(), `SELECT id FROM card ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j = e.wait(t, j.ID)
-	if j.Status != jobs.StatusSucceeded || j.Attempts != 2 {
-		t.Fatalf("job %s after %d attempts: %s", j.Status, j.Attempts, errText(j))
-	}
-	var p ingestProgress
-	if err := json.Unmarshal(j.Progress, &p); err != nil {
+	if cards, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
 		t.Fatal(err)
 	}
-	// The retry starts after entry 1's checkpoint, so it adds only entry 2.
-	if p.Done != 3 || p.Total != 3 || p.CatalogIngestResult == nil || p.Added != 1 {
-		t.Fatalf("progress = %s", j.Progress)
+	insts, payloads := e.enrichJobs(t)
+	want := []enrich.Payload{{CardIDs: cards, Wait: true}}
+	if !reflect.DeepEqual(insts, []int64{e.inst}) || !reflect.DeepEqual(payloads, want) {
+		t.Fatalf("enrich jobs on %v = %+v, want one on %d with %+v", insts, payloads, e.inst, want)
 	}
-	if n := e.count(t, "card"); n != 0 {
-		t.Fatalf("ingest stored %d cards", n)
+
+	// Importing the same cards again changes none, so nothing more is queued.
+	e.run(t, `{"cards": 3}`)
+	if _, payloads := e.enrichJobs(t); len(payloads) != 1 {
+		t.Fatalf("re-import queued enrich jobs %+v", payloads)
+	}
+}
+
+func TestImportQueuesNoEnrichForPluginWithoutEnrichOnImport(t *testing.T) {
+	e := setupCaps(t, []string{protocol.CapabilityImport, protocol.CapabilityEnrich})
+	e.run(t, `{"cards": 3}`)
+	if _, payloads := e.enrichJobs(t); len(payloads) != 0 {
+		t.Fatalf("enrich jobs = %+v, want none", payloads)
 	}
 }

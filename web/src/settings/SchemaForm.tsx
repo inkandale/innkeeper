@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 /** Schema is the part of JSON Schema the form renders. */
 export type Schema = {
@@ -6,6 +6,8 @@ export type Schema = {
   title?: string;
   description?: string;
   enum?: unknown[];
+  /** Choices with labels: each a const with a title. */
+  oneOf?: { const?: unknown; title?: string }[];
   default?: unknown;
   /** Any media type marks a string as long text, edited in a multi-line box. */
   contentMediaType?: string;
@@ -14,10 +16,40 @@ export type Schema = {
   "x-offers"?: string;
   /** The plugin lists this string's choices with settings.options. */
   "x-options"?: boolean;
+  /** The siblings Load choices needs filled first, each needed while its x-when-style condition holds. */
+  "x-options-needs"?: Record<string, Record<string, unknown[]>>;
+  /** Shows the field under a collapsed Advanced section. */
+  "x-advanced"?: boolean;
   items?: Schema;
   properties?: Record<string, Schema>;
+  /** The order to show properties in; core sets it from the manifest's order. */
+  "x-order"?: string[];
+  /** Shows the field only while each named sibling, or its default, has one of the listed values. */
+  "x-when"?: Record<string, unknown[]>;
+  /** On the config root: how to show each of the manifest's secrets. */
+  "x-secrets"?: Record<string, { title?: string; description?: string; "x-when"?: Record<string, unknown[]> }>;
   required?: string[];
 };
+
+/** choicesOf lists a string schema's allowed values with their labels, from enum or from oneOf consts. */
+function choicesOf(s: Schema | undefined): { value: string; label: string }[] | undefined {
+  if (s?.enum?.every((e) => typeof e === "string")) return (s.enum as string[]).map((e) => ({ value: e, label: e }));
+  if (s?.oneOf?.length && s.oneOf.every((o) => typeof o.const === "string"))
+    return s.oneOf.map((o) => ({ value: o.const as string, label: o.title ?? (o.const as string) }));
+  return undefined;
+}
+
+/** orderedProperties is a schema's properties in x-order, then the rest. */
+export function orderedProperties(s: Schema | undefined): [string, Schema][] {
+  const order = s?.["x-order"] ?? [];
+  const rank = (k: string) => (order.includes(k) ? order.indexOf(k) : order.length);
+  return Object.entries(s?.properties ?? {}).sort(([a], [b]) => rank(a) - rank(b));
+}
+
+/** shownWhen reports whether an x-when condition holds, reading each sibling through valueOf. */
+export function shownWhen(when: Record<string, unknown[]> | undefined, valueOf: (key: string) => unknown): boolean {
+  return Object.entries(when ?? {}).every(([k, allowed]) => allowed.some((a) => same(a, valueOf(k))));
+}
 
 /** FormHelpers is what fields need from the form around them. */
 export type FormHelpers = {
@@ -26,7 +58,7 @@ export type FormHelpers = {
   /** Pointers whose override replaced a default that has since changed. */
   updated: Set<string>;
   loadOptions?: (pointer: string) => Promise<{ value: string; label?: string }[]>;
-  instances?: (service: string) => { id: number; name: string }[];
+  instances?: (service: string) => { id: number; label: string }[];
 };
 
 export const FormContext = createContext<FormHelpers>({ defaults: {}, updated: new Set() });
@@ -40,6 +72,8 @@ type Props = {
   required?: boolean;
   /** path is the field's JSON pointer, "" for the root. */
   path?: string;
+  /** The titles of the siblings Load choices still needs filled. */
+  waitingOn?: string[];
 };
 
 const fits: Record<string, (v: unknown) => boolean> = {
@@ -62,10 +96,11 @@ const unordered = (v: unknown) => (Array.isArray(v) && v.every((e) => typeof e =
 
 /**
  * SchemaForm renders inputs for a JSON Schema: string (long text with contentMediaType), number, integer,
- * boolean, string enum, an array of string enum (checkboxes), an instance picker, and objects with properties.
+ * boolean, string choices (enum or oneOf), an array of string choices (checkboxes), a string list (one per line),
+ * an instance picker, and objects with properties.
  * Anything else is raw JSON. A field with a default shows it until overridden, and offers a reset once it is.
  */
-export function SchemaForm({ schema, label, value, onChange, required, path = "" }: Props) {
+export function SchemaForm({ schema, label, value, onChange, required, path = "", waitingOn = [] }: Props) {
   const helpers = useContext(FormContext);
   // Above the object branch's early return, so every render calls the same hooks.
   const [options, setOptions] = useState<{ value: string; label?: string }[]>([]);
@@ -81,29 +116,52 @@ export function SchemaForm({ schema, label, value, onChange, required, path = ""
   // Decided once, so a field doesn't swap kinds mid-typing, as 1.5 in an integer field would.
   const [fitsAtMount] = useState(() => value === undefined || fit?.(value) === true);
   const known = fit !== undefined && fitsAtMount;
+  const candidates =
+    known && t === "integer" && schema.format === "instance" && schema["x-offers"] && helpers.instances
+      ? helpers.instances(schema["x-offers"])
+      : undefined;
+  const sole = required && value === undefined && candidates?.length === 1 ? candidates[0]!.id : undefined;
+  // Keyed on sole alone: onChange is new each render, and the only choice is picked once.
+  useEffect(() => {
+    if (sole !== undefined) onChange(sole);
+  }, [sole]);
 
   if (known && t === "object" && schema.properties) {
     const obj = (value ?? {}) as Record<string, unknown>;
+    const sibling = (k: string) => obj[k] ?? helpers.defaults[`${path}/${pointerKey(k)}`];
+    const shownFields = orderedProperties(schema).filter(([, s]) => shownWhen(s["x-when"], sibling));
+    const field = ([k, s]: [string, Schema]) => (
+      <SchemaForm
+        key={k}
+        schema={s}
+        label={k}
+        value={obj[k]}
+        required={schema.required?.includes(k)}
+        path={`${path}/${pointerKey(k)}`}
+        waitingOn={Object.entries(s["x-options-needs"] ?? {})
+          .filter(([n, when]) => (sibling(n) ?? "") === "" && shownWhen(when, sibling))
+          .map(([n]) => schema.properties?.[n]?.title ?? n)}
+        onChange={(v) => {
+          const { [k]: _, ...rest } = obj;
+          const next = v === undefined ? rest : { ...rest, [k]: v };
+          // An emptied object is absent, so clearing its fields isn't a config change.
+          onChange(Object.keys(next).length > 0 ? next : undefined);
+        }}
+      />
+    );
+    const advanced = shownFields.filter(([, s]) => s["x-advanced"]);
     return (
       <fieldset className="schema-object">
         {title && <legend>{title}</legend>}
         {schema.description && <small className="muted">{schema.description}</small>}
-        {Object.entries(schema.properties).map(([k, s]) => (
-          <SchemaForm
-            key={k}
-            schema={s}
-            label={k}
-            value={obj[k]}
-            required={schema.required?.includes(k)}
-            path={`${path}/${pointerKey(k)}`}
-            onChange={(v) => {
-              const { [k]: _, ...rest } = obj;
-              const next = v === undefined ? rest : { ...rest, [k]: v };
-              // An emptied object is absent, so clearing its fields isn't a config change.
-              onChange(Object.keys(next).length > 0 ? next : undefined);
-            }}
-          />
-        ))}
+        {shownFields.filter(([, s]) => !s["x-advanced"]).map(field)}
+        {advanced.length > 0 && (
+          // Starts open when an advanced field is already changed, so the change isn't hidden.
+          <details className="schema-advanced" open={advanced.some(([k]) => obj[k] !== undefined)}>
+            <summary>Advanced</summary>
+            {advanced.map(field)}
+          </details>
+        )}
       </fieldset>
     );
   }
@@ -117,36 +175,45 @@ export function SchemaForm({ schema, label, value, onChange, required, path = ""
   // With a default, emptying a field is an override; Reset is the way back to the default.
   const emptied = (empty: unknown) => (hasDefault ? empty : undefined);
   const loadOptions = schema["x-options"] && known && t === "string" ? helpers.loadOptions : undefined;
+  const choices = choicesOf(schema);
+  const itemChoices = schema.items?.type === "string" ? choicesOf(schema.items) : undefined;
 
   let control: ReactNode;
-  if (known && t === "integer" && schema.format === "instance" && schema["x-offers"] && helpers.instances) {
+  if (candidates) {
     control = (
-      <select className="input" required={required} value={(shown as number) ?? ""} onChange={(e) => set(e.target.value ? Number(e.target.value) : undefined)}>
-        <option value="">—</option>
-        {helpers.instances(schema["x-offers"]).map((i) => (
-          <option key={i.id} value={i.id}>
-            {i.name}
-          </option>
-        ))}
-      </select>
+      <>
+        <select className="input" required={required} value={(shown as number) ?? ""} onChange={(e) => set(e.target.value ? Number(e.target.value) : undefined)}>
+          <option value="">—</option>
+          {candidates.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.label}
+            </option>
+          ))}
+        </select>
+        {candidates.length === 0 && (
+          <small className="muted">
+            Nothing set up offers this yet. <a href="/settings/plugins">Set one up in Settings › Plugins</a>, then come back.
+          </small>
+        )}
+      </>
     );
-  } else if (known && t === "array" && schema.items?.type === "string" && schema.items.enum?.every((e) => typeof e === "string")) {
-    const choices = schema.items.enum as string[];
+  } else if (known && t === "array" && itemChoices) {
+    const choices = itemChoices.map((c) => c.value);
     const picked = (shown as string[] | undefined) ?? [];
     return (
       <fieldset className="form-field checks">
         <legend>{title}</legend>
-        {choices.map((choice) => (
-          <label key={choice} className="check">
+        {itemChoices.map((choice) => (
+          <label key={choice.value} className="check">
             <input
               type="checkbox"
-              checked={picked.includes(choice)}
+              checked={picked.includes(choice.value)}
               onChange={(e) => {
-                const next = choices.filter((c) => (c === choice ? e.target.checked : picked.includes(c)));
+                const next = choices.filter((c) => (c === choice.value ? e.target.checked : picked.includes(c)));
                 set(next.length > 0 ? next : emptied([]));
               }}
             />
-            <span>{choice}</span>
+            <span>{choice.label}</span>
           </label>
         ))}
         {overridden && <ResetButton title={title} onReset={() => onChange(undefined)} />}
@@ -154,12 +221,28 @@ export function SchemaForm({ schema, label, value, onChange, required, path = ""
         {schema.description && <small className="muted">{schema.description}</small>}
       </fieldset>
     );
-  } else if (known && t === "string" && schema.enum?.every((e) => typeof e === "string")) {
+  } else if (known && t === "array" && schema.items?.type === "string") {
+    const lines = ((shown as string[] | undefined) ?? []).join("\n");
+    control = (
+      <textarea
+        className="input"
+        rows={3}
+        required={required}
+        value={lines}
+        onChange={(e) => {
+          const next = e.target.value.split("\n");
+          set(next.length === 1 && next[0] === "" ? emptied([]) : next);
+        }}
+      />
+    );
+  } else if (known && t === "string" && choices) {
     control = (
       <select className="input" required={required} value={(shown as string) ?? ""} onChange={(e) => set(e.target.value || undefined)}>
         <option value="">—</option>
-        {(schema.enum as string[]).map((e) => (
-          <option key={e}>{e}</option>
+        {choices.map((c) => (
+          <option key={c.value} value={c.value}>
+            {c.label}
+          </option>
         ))}
       </select>
     );
@@ -225,12 +308,13 @@ export function SchemaForm({ schema, label, value, onChange, required, path = ""
             type="button"
             className="button"
             aria-label={`Load choices for ${title}`}
-            disabled={loadingOptions}
+            disabled={loadingOptions || waitingOn.length > 0}
             aria-busy={loadingOptions}
             onClick={() => load(loadOptions)}
           >
             Load choices
           </button>
+          {waitingOn.length > 0 && <small className="muted">Fill in {waitingOn.join(" and ")} first.</small>}
           {optionsError && (
             <small className="error" role="alert">
               {optionsError}

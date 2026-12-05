@@ -1,17 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { api, followers, must, withCapability } from "../api/client";
-import { instancesQuery, pluginsQuery } from "../api/queries";
-import { age, finished, jobToast, useJob, type Job } from "../settings/jobUtil";
-import { useToast } from "../shell/Toasts";
-import { needsYou, stateCounts } from "./sync";
+import { api, followers, must, mustOk, withCapability } from "../api/client";
+import type { components } from "../api/schema";
+import { changeCountsQuery, instancesQuery, librariesQuery, pluginsQuery } from "../api/queries";
+import { age, finished, useJob, type Job } from "../settings/jobUtil";
+import { useLibrary } from "../shell/library";
+import { needsYou, sourceChanges, stateCounts } from "./sync";
 import "./Sync.css";
+import { toastJob } from "../shell/Toasts";
 
 /** useRun starts a job and watches it until it finishes, then refreshes the page's counts. */
 function useRun(start: () => Promise<Job>, text: string) {
   const qc = useQueryClient();
-  const toast = useToast();
   const [id, setId] = useState<number>();
   const job = useJob(id ?? 0, {
     enabled: id !== undefined,
@@ -33,7 +34,7 @@ function useRun(start: () => Promise<Job>, text: string) {
       // The response is the job, so a joined run doesn't read as finished from an older fetch.
       qc.setQueryData(["job", j.id], j);
       setId(j.id);
-      toast(jobToast(j, text));
+      toastJob(j, text);
     },
   });
   return { start: () => run.mutate(), busy: run.isPending || id !== undefined };
@@ -43,32 +44,31 @@ function useRun(start: () => Promise<Job>, text: string) {
 export function Sync() {
   const instances = useQuery(instancesQuery);
   const plugins = useQuery(pluginsQuery);
+  const library = useLibrary();
+  const libraryName = useQuery(librariesQuery).data?.find((l) => l.id === library)?.name ?? `library ${library}`;
   const facets = useQuery({
-    queryKey: ["search", "card", "sync-counts"],
-    queryFn: async () => must(await api.POST("/cards/search", { body: { facets: ["targets"], page: { size: 1 } } })),
+    queryKey: ["search", "card", "sync-counts", library],
+    queryFn: async () => must(await api.POST("/cards/search", { body: { library, facets: ["targets"], facets_only: true } })),
   });
   const runs = useQuery({
     queryKey: ["jobs", "target.reconcile"],
     // ponytail: the newest 200 runs across all instances; an instance not run in that window shows Never.
     queryFn: async () => must(await api.GET("/jobs", { params: { query: { kind: "target.reconcile", limit: 200 } } })),
   });
-  const changes = useQuery({
-    queryKey: ["sync", "changes", "counts"],
-    queryFn: async () => must(await api.GET("/sync/changes")),
-  });
+  const changes = useQuery(changeCountsQuery);
   const targets = withCapability(instances.data, plugins.data, "push");
   const follows = followers(instances.data, plugins.data);
-  const sourceChanges = [...follows].reduce((n, i) => {
-    const c = changes.data?.counts[String(i)] ?? {};
-    return n + (c.update ?? 0) + (c.missing ?? 0) + (c.error ?? 0);
-  }, 0);
+  const sourceCount = [...follows].reduce((n, i) => n + sourceChanges(changes.data?.counts[String(i)]), 0);
   // Changes filters to one instance, so several sources link to every change.
   const sourcesLink = follows.size === 1 ? `/sync/changes?instance_id=${[...follows][0]}` : "/sync/changes";
   const cantCheck = targets.some((i) => stateCounts(facets.data?.facets?.targets, i.id).cant_check > 0);
 
   const refresh = useRun(async () => must(await api.POST("/scans")), "Refreshing every app…");
   const sync = useRun(async () => must(await api.POST("/syncs", { body: {} })), "Syncing every app…");
-  const checkSources = useRun(async () => must(await api.POST("/source-checks")), "Checking every source for updates…");
+  const checkSources = useRun(
+    async () => must(await api.POST("/source-checks", { params: { query: { library } } })),
+    `Checking every source in ${libraryName} for updates…`,
+  );
 
   if (instances.isError) return <p className="error page">{instances.error.message}</p>;
   return (
@@ -76,18 +76,25 @@ export function Sync() {
       <h1>Sync</h1>
       {instances.data && plugins.data && !targets.length && (
         <p>
-          No target apps yet. Add one in <Link to="/settings/plugins">Settings</Link>.
+          No apps yet. Set one up in <Link to="/settings/plugins">Settings</Link>.
         </p>
       )}
       {!!targets.length && (
-        <div className="toolbar">
-          <button className="button" disabled={refresh.busy} onClick={refresh.start}>
-            Refresh
-          </button>
-          <button className="button primary" disabled={sync.busy} onClick={sync.start}>
-            Sync
-          </button>
-        </div>
+        <>
+          <div className="toolbar">
+            <button className="button" disabled={refresh.busy} onClick={refresh.start}>
+              Refresh
+            </button>
+            <button className="button primary" disabled={sync.busy} onClick={sync.start}>
+              Sync
+            </button>
+          </div>
+          <p className="muted">
+            Refresh checks every app for changes and changes nothing. Sync also brings in edits made only in an app,
+            imports characters the library doesn't have, binds characters that match a library card exactly, and lists
+            the rest under Needs you.
+          </p>
+        </>
       )}
       {[facets, runs, changes].map((q, n) => q.isError && <p key={n} className="error">{q.error.message}</p>)}
       {(!!targets.length || !!follows.size) && (
@@ -99,10 +106,10 @@ export function Sync() {
         <table>
           <thead>
             <tr>
-              <th>Target</th>
-              <th>In sync (cards)</th>
+              <th>App</th>
+              <th>Up to date</th>
               <th>Needs you</th>
-              <th>Not pushed</th>
+              <th>Edits not pushed</th>
               <th>Missing</th>
               {cantCheck && <th>Can't check</th>}
               <th>Last sync</th>
@@ -117,7 +124,7 @@ export function Sync() {
               const queue = (state?: string) => `/sync/changes?instance_id=${i.id}${state ? `&state=${state}` : ""}`;
               return (
                 <tr key={i.id}>
-                  <td>{i.name}</td>
+                  <td>{i.label}</td>
                   <td>{wait ? "…" : c.in_sync}</td>
                   {changes.data ? (
                     <>
@@ -161,14 +168,43 @@ export function Sync() {
           <h2>Sources</h2>
           <div className="toolbar">
             <Link to={sourcesLink}>
-              {sourceChanges} {sourceChanges === 1 ? "change" : "changes"} on their sites
+              {sourceCount} {sourceCount === 1 ? "change" : "changes"} on their sites
             </Link>
             <button className="button" disabled={checkSources.busy} onClick={checkSources.start}>
               Check for updates
             </button>
           </div>
+          {!!changes.data?.gone?.length && <GoneNotice gone={changes.data.gone} />}
         </section>
       )}
     </section>
+  );
+}
+
+/** GoneNotice names the cards and lorebooks a source check found gone from their sites, which are no longer followed. */
+function GoneNotice({ gone }: { gone: components["schemas"]["GoneSource"][] }) {
+  const qc = useQueryClient();
+  const dismiss = useMutation({
+    // Up to the newest shown, so a source found gone after this render stays listed.
+    mutationFn: async () => {
+      const before = gone.reduce((max, g) => (g.gone_at > max ? g.gone_at : max), "");
+      mustOk(await api.POST("/sync/gone/dismiss", { body: { before } }));
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["sync", "changes"] }),
+  });
+  return (
+    <p className="muted">
+      {gone.length === 1 ? "1 item is" : `${gone.length} items are`} gone from their sites and no longer followed:{" "}
+      {gone.map((g, n) => (
+        <span key={`${g.kind}-${g.id}`}>
+          {n > 0 && ", "}
+          <Link to={`/${g.kind === "lorebook" ? "lorebooks" : "cards"}/${g.id}`}>{g.name || `${g.kind} ${g.id}`}</Link>
+        </span>
+      ))}
+      .{" "}
+      <button className="link-button" disabled={dismiss.isPending} onClick={() => dismiss.mutate()}>
+        Dismiss
+      </button>
+    </p>
   );
 }

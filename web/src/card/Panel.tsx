@@ -1,31 +1,32 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
-import { api, exportFormats, must, mustOk, route, thumb, upload, type Kind } from "../api/client";
-import { bindingsQuery, instancesQuery, pluginsQuery, useInstancesWith } from "../api/queries";
-import { FoundInArchives } from "../archives/FoundInArchives";
+import { api, must, mustOk, route, thumb, upload, type Kind } from "../api/client";
+import { bindingsQuery, instancesQuery, pluginsQuery, rulesQuery, useInstancesWith } from "../api/queries";
 import { badgeClass } from "../cards/Tile";
-import { useToast } from "../shell/Toasts";
+import { count } from "../shell/count";
+import { useConfirm } from "../shell/ConfirmDialog";
 import type { Entity } from "./Card";
+import { CardLorebooks } from "./CardLorebooks";
 import { Crop } from "./CropDialog";
-import { Enrichments } from "./Enrichments";
-import { strings, text, type Data } from "./draft";
+import { OtherLibraries } from "./OtherLibraries";
+import { nsfw, strings, text, type Data } from "./draft";
 import { Logo, apps } from "../sync/Logo";
 import { PushPreview } from "../sync/PushPreview";
 import { TargetPicker } from "../sync/TargetPicker";
 import { reviewPath, stateLabel } from "../sync/sync";
 import { ChipInput } from "./ChipInput";
+import { Group } from "./Group";
 import { Collections, Sources } from "./Organize";
 import { useBindingEdits } from "./Upstream";
-import { VariantOf, Variants } from "./Variants";
+import { Variants } from "./Variants";
+import { toastError } from "../shell/Toasts";
+import { toast } from "sonner";
 
 type PanelProps = {
   card: Entity;
   data: Data;
   edit: (key: string, value: unknown) => void;
-  dirty: boolean;
-  saving: boolean;
-  onSave: () => void;
   /** onAvatar saves sha as the image, with message as the revision's. */
   onAvatar: (sha: string, message: string) => void;
   avatarBusy: boolean;
@@ -33,56 +34,53 @@ type PanelProps = {
 };
 
 /** Panel is the card page's left side. */
-export function Panel({ card, data, edit, dirty, saving, onSave, onAvatar, avatarBusy, lock }: PanelProps) {
+export function Panel({ card, data, edit, onAvatar, avatarBusy, lock }: PanelProps) {
   const avatar = card.revision.avatar;
-  const instances = useQuery(instancesQuery);
-  const plugins = useQuery(pluginsQuery);
   return (
     <aside className="card-aside">
-      {avatar ? <img className="portrait" src={thumb(avatar, 640)} alt="" /> : <div className="portrait" />}
+      {avatar ? <img className={nsfw(data.tags) ? "portrait nsfw" : "portrait"} src={thumb(avatar, 640)} alt="" /> : <div className="portrait" />}
       <Image sha={avatar} busy={avatarBusy} onAvatar={onAvatar} />
       <Identity data={data} edit={edit} lock={lock} />
-      <VariantOf kind="card" entity={card} />
-      <div className="row">
-        <button className="button primary" disabled={!dirty || saving} onClick={onSave}>
-          Save
-        </button>
-        {exportFormats(plugins.data, instances.data).map((f) => (
-          <a key={f} className="button" href={`/api/cards/${card.id}/export?format=${encodeURIComponent(f)}`} download>
-            Export {f.toUpperCase()}
-          </a>
-        ))}
-        <Archive kind="card" entity={card} />
-      </div>
-      <Push kind="card" id={card.id} dirty={dirty} />
-      <Collections id={card.id} member={card.collections ?? []} />
-      <Sources kind="card" id={card.id} />
-      <FoundInArchives kind="card" id={card.id} />
+      <Group title="Links">
+        <Sources kind="card" id={card.id} />
+        <Variants kind="card" entity={card} />
+        <OtherLibraries kind="card" id={card.id} />
+        <CardLorebooks card={card} />
+        <Revisions kind="card" id={card.id} />
+      </Group>
       <Sync kind="card" id={card.id} />
-      <Lorebooks ids={card.lorebooks ?? []} />
-      <Enrichments id={card.id} />
-      <Variants kind="card" entity={card} />
-      <Revisions kind="card" id={card.id} />
+      <Collections id={card.id} library={card.library_id} member={card.collections ?? []} />
     </aside>
   );
 }
 
-/** Identity edits the card's name, nickname, creator, version, and tags. */
-export function Identity({ data, edit, lock }: { data: Data; edit: (key: string, value: unknown) => void; lock?: (key: string) => string | undefined }) {
-  const locked = (key: string) => !!lock?.(key);
-  const field = (key: string, label: string, className = "input") => (
+type IdentityProps = { data: Data; edit: (key: string, value: unknown) => void; lock?: (key: string) => string | undefined };
+
+/** Name edits a card's or lorebook's name. */
+export function Name({ data, edit, lock }: IdentityProps) {
+  return (
     <input
-      className={className}
-      aria-label={label}
-      placeholder={label}
-      value={text(data[key])}
-      disabled={locked(key)}
-      onChange={(e) => edit(key, e.target.value)}
+      className="input name"
+      aria-label="Name"
+      placeholder="Name"
+      value={text(data.name)}
+      disabled={!!lock?.("name")}
+      onChange={(e) => edit("name", e.target.value)}
     />
+  );
+}
+
+/** Identity edits the card's nickname, creator, version, and tags. */
+export function Identity({ data, edit, lock }: IdentityProps) {
+  const locked = (key: string) => !!lock?.(key);
+  const field = (key: string, label: string) => (
+    <label className="aside-field">
+      <span>{label}</span>
+      <input className="input" value={text(data[key])} disabled={locked(key)} onChange={(e) => edit(key, e.target.value)} />
+    </label>
   );
   return (
     <>
-      {field("name", "Name", "input name")}
       {field("nickname", "Nickname")}
       {field("creator", "Creator")}
       {field("character_version", "Version")}
@@ -95,28 +93,64 @@ export function Identity({ data, edit, lock }: { data: Data; edit: (key: string,
 
 export function Archive({ kind, entity }: { kind: Kind; entity: Entity }) {
   const qc = useQueryClient();
+  const [ask, dialog] = useConfirm();
   const archived = !!entity.archived_at;
+  const name = text((entity.revision.data as Data).name);
   const [unpublish, setUnpublish] = useState(false);
   const bindings = useQuery(bindingsQuery(kind, entity.id));
   const instances = useQuery(instancesQuery);
+  const reason = entity.archived_reason ?? "";
+  const rules = useQuery({ ...rulesQuery(), enabled: reason.startsWith("rule:") });
+  const ruleName = rules.data?.find((r) => `rule:${r.id}` === reason)?.name;
   const linked = (bindings.data ?? [])
     .filter((b) => b.push)
-    .map((b) => instances.data?.find((i) => i.id === b.instance_id)?.name ?? `#${b.instance_id}`);
+    .map((b) => instances.data?.find((i) => i.id === b.instance_id)?.label ?? `#${b.instance_id}`);
   const set = useMutation({
-    mutationFn: async () =>
-      mustOk(
-        await api.PUT(route(kind, "/cards/{id}/archived"), {
-          params: { path: { id: entity.id } },
-          body: { archived: !archived, unpublish: !archived && unpublish },
-        }),
-      ),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: [kind, entity.id] }),
+    meta: { toast: false },
+    mutationFn: async (v: { archived: boolean; unpublish: boolean }) =>
+      mustOk(await api.PUT(route(kind, "/cards/{id}/archived"), { params: { path: { id: entity.id } }, body: v })),
+    onSuccess: (_, v) => {
+      void qc.invalidateQueries({ queryKey: [kind, entity.id] });
+      // Unarchiving brings back the card, but not the apps' deleted copies.
+      if (v.archived && !v.unpublish)
+        toast.success(`Archived ${name}`, { action: { label: "Undo", onClick: () => set.mutate({ archived: false, unpublish: false }) } });
+    },
   });
+  const archive = () => {
+    if (!unpublish) return set.mutate({ archived: true, unpublish: false });
+    ask({
+      title: `Archive ${name} and delete it from ${linked.join(", ")}?`,
+      body: (
+        <>
+          <p>This deletes, for good:</p>
+          <ul>
+            {linked.map((l) => (
+              <li key={l}>The copy in {l}, chats included</li>
+            ))}
+          </ul>
+          <p className="muted">You can unarchive it later, but the apps' copies don't come back.</p>
+        </>
+      ),
+      confirmLabel: "Archive and delete",
+      danger: true,
+      onConfirm: () => set.mutate({ archived: true, unpublish: true }),
+    });
+  };
   return (
     <>
-      <button className={archived ? "button" : "button danger"} disabled={set.isPending} onClick={() => set.mutate()}>
+      <button
+        className={archived ? "button" : "button danger"}
+        disabled={set.isPending}
+        onClick={() => (archived ? set.mutate({ archived: false, unpublish: false }) : archive())}
+      >
         {archived ? "Unarchive" : "Archive"}
       </button>
+      {reason && (
+        <span className="muted">
+          {reason === "duplicate" ? "Hidden as a duplicate" : `Archived by rule: ${ruleName ?? (rules.isPending ? "…" : "a deleted rule")}`}. If you unarchive it,
+          the next hide run may archive it again.
+        </span>
+      )}
       {!archived && linked.length > 0 && (
         <label className="check">
           <span>Also delete from {linked.join(", ")}, chats included</span>
@@ -124,6 +158,7 @@ export function Archive({ kind, entity }: { kind: Kind; entity: Entity }) {
         </label>
       )}
       {set.error && <span className="error">{set.error.message}</span>}
+      {dialog}
     </>
   );
 }
@@ -133,8 +168,11 @@ export function Push({ kind, id, dirty }: { kind: Kind; id: number; dirty: boole
   const [picked, setPicked] = useState<number[]>();
   const [previewing, setPreviewing] = useState(false);
   const targets = useInstancesWith("push");
+  const bindings = useQuery(bindingsQuery(kind, id));
   if (!targets.length) return null;
-  const chosen = targets.filter((t) => (picked ?? [targets[0]!.id]).includes(t.id));
+  // Pushing to an app without a copy makes a new character there, so that's picked on purpose, not by default.
+  const holding = (bindings.data ?? []).filter((b) => b.push).map((b) => b.instance_id);
+  const chosen = targets.filter((t) => (picked ?? holding).includes(t.id));
   return (
     <div className="row">
       <TargetPicker targets={targets} picked={chosen.map((t) => t.id)} onChange={setPicked} />
@@ -156,22 +194,21 @@ export function Sync({ kind, id }: { kind: Kind; id: number }) {
   const instances = useQuery(instancesQuery);
   const plugins = useQuery(pluginsQuery);
   const logos = apps(instances.data, plugins.data);
-  const name = (n: number) => instances.data?.find((i) => i.id === n)?.name ?? `#${n}`;
+  const name = (n: number) => instances.data?.find((i) => i.id === n)?.label ?? `#${n}`;
   const { edit } = useBindingEdits(kind, id);
   // Followed site sources show under Sources.
   const pushed = (bindings.data ?? []).filter((b) => b.push);
   if (!pushed.length) return null;
   return (
-    <section>
-      <h2>Sync</h2>
+    <Group title="Sync">
       <ul className="plain">
         {pushed.map((b) => (
-          <li key={b.id}>
+          <li key={b.id} className="sync-item">
             <span aria-hidden="true">
               <Logo app={logos.get(b.instance_id)} label={name(b.instance_id)} />
-            </span>{" "}
-            <span className={"badge " + (badgeClass[b.status] ?? "unknown")} aria-hidden="true" /> {name(b.instance_id)}: {stateLabel(b.status)}{" "}
-            <label className="autosync">
+            </span>
+            <strong className="truncate">{name(b.instance_id)}</strong>
+            <label className="autosync" title="Each sync pushes this card when the library's copy is newer and the app's copy hasn't changed.">
               <input
                 type="checkbox"
                 checked={b.autosync}
@@ -181,49 +218,25 @@ export function Sync({ kind, id }: { kind: Kind; id: number }) {
               />{" "}
               autosync
             </label>
-            {/* The queue lists drift only after a sync reads the app, and cards only, so drift opens Review. */}
-            {kind === "card" && (b.status === "ahead" || b.status === "missing") ? (
-              <>
-                {" "}
+            <span className="sync-state">
+              <span className={"sync-status " + (badgeClass[b.status] ?? "unknown")}>{stateLabel(b.status)}</span>
+              {/* The queue lists drift only after a sync reads the app, so drift opens Review. */}
+              {b.status === "ahead" || b.status === "missing" ? (
                 <Link to={`/sync/changes?instance_id=${b.instance_id}`}>Changes</Link>
-              </>
-            ) : (
-              (b.status === "remote_changed" || b.status === "diverged") && (
-                <>
-                  {" "}
+              ) : (
+                (b.status === "remote_changed" || b.status === "diverged") && (
                   <Link to={reviewPath(b.instance_id, kind, b.remote_id, { card: id })}>Review</Link>
-                </>
-              )
-            )}
+                )
+              )}
+            </span>
           </li>
         ))}
       </ul>
-    </section>
+    </Group>
   );
 }
 
-function Lorebooks({ ids }: { ids: number[] }) {
-  const books = useQueries({
-    queries: ids.map((id) => ({
-      queryKey: ["lorebook", id],
-      queryFn: async () => must(await api.GET("/lorebooks/{id}", { params: { path: { id } } })),
-    })),
-  });
-  if (!ids.length) return null;
-  return (
-    <section>
-      <h2>Lorebooks</h2>
-      <ul className="plain">
-        {ids.map((id, i) => (
-          <li key={id}>
-            <Link to={`/lorebooks/${id}`}>{text((books[i]?.data?.revision.data as Data | undefined)?.name) || `#${id}`}</Link>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
+/** Revisions links to the history page with the revision count. */
 export function Revisions({ kind, id }: { kind: Kind; id: number }) {
   const revs = useQuery({
     queryKey: [kind, id, "revisions"],
@@ -231,22 +244,13 @@ export function Revisions({ kind, id }: { kind: Kind; id: number }) {
   });
   return (
     <section>
-      <h2>History</h2>
-      <ul className="plain">
-        {(revs.data ?? []).slice(0, 5).map((r) => (
-          <li key={r.id}>
-            <Link to={`/${kind}s/${id}/history?rev=${r.id}`}>{r.message || `Revision ${r.id}`}</Link>{" "}
-            <span className="muted">{new Date(r.created_at).toLocaleDateString()}</span>
-          </li>
-        ))}
-      </ul>
-      <Link to={`/${kind}s/${id}/history`}>All history</Link>
+      <h3>History</h3>
+      <Link to={`/${kind}s/${id}/history`}>{revs.data ? count(revs.data.length, "revision") : "Revisions"}</Link>
     </section>
   );
 }
 
 function Image({ sha, busy, onAvatar }: { sha?: string; busy: boolean; onAvatar: PanelProps["onAvatar"] }) {
-  const toast = useToast();
   const [cropping, setCropping] = useState(false);
   const up = useMutation({
     mutationFn: ({ file }: { file: Blob; message: string }) => upload(file),
@@ -282,7 +286,7 @@ function Image({ sha, busy, onAvatar }: { sha?: string; busy: boolean; onAvatar:
           src={`/api/blobs/${sha}`}
           busy={up.isPending}
           onDone={(png) => up.mutate({ file: png, message: "Crop image" })}
-          onError={(text) => toast({ text, error: true })}
+          onError={toastError}
           onCancel={() => setCropping(false)}
         />
       )}

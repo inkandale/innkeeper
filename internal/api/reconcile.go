@@ -3,12 +3,14 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/targets"
 	"github.com/inkandale/innkeeper/internal/tier"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 type reconcileIn struct{ Body targets.ReconcileParams }
@@ -46,10 +48,16 @@ type resolutionsIn struct {
 
 type changesIn struct {
 	InstanceID int64  `query:"instance_id" doc:"Only this app's changes; counts still cover every app"`
-	State      string `query:"state" enum:"differs,both_changed,ahead,missing,error,new,update" doc:"Only this state"`
+	State      string `query:"state" enum:"differs,both_changed,remote_changed,ahead,missing,error,new,update" doc:"Only this state"`
 }
 
 type changesOut struct{ Body targets.Changes }
+
+type dismissGoneIn struct {
+	Body struct {
+		Before time.Time `json:"before" doc:"The newest gone_at the owner saw"`
+	}
+}
 
 func (s *Server) reconcileRoutes(api huma.API) {
 	tags := []string{"Sync"}
@@ -60,7 +68,7 @@ func (s *Server) reconcileRoutes(api huma.API) {
 			"Each app's snapshot is a finished reconcile job named in the result's apps; read it from GET /jobs/{id}."},
 		func(ctx context.Context, in *syncIn) (*jobResp, error) {
 			if in.Body.InstanceID != 0 {
-				if _, err := s.usable(ctx, in.Body.InstanceID, "pull"); err != nil {
+				if _, err := s.usable(ctx, in.Body.InstanceID, protocol.CapabilityPull); err != nil {
 					return nil, err
 				}
 			}
@@ -75,7 +83,7 @@ func (s *Server) reconcileRoutes(api huma.API) {
 		Path: "/reconciles", Summary: "Sync a target app with the library", Tags: tags, DefaultStatus: http.StatusAccepted,
 		Description: "Queues a sync. With apply obvious (the default) it binds exact matches and imports new items; apply none previews. Read the snapshot from GET /jobs/{id} once the job finishes."},
 		func(ctx context.Context, in *reconcileIn) (*jobResp, error) {
-			if _, err := s.usable(ctx, in.Body.InstanceID, "pull"); err != nil {
+			if _, err := s.usable(ctx, in.Body.InstanceID, protocol.CapabilityPull); err != nil {
 				return nil, err
 			}
 			j, err := s.Targets.EnqueueReconcile(ctx, s.Queue, in.Body)
@@ -95,6 +103,14 @@ func (s *Server) reconcileRoutes(api huma.API) {
 				return nil, s.fail(err)
 			}
 			return &changesOut{Body: ch}, nil
+		})
+
+	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "dismiss-gone-sources", Method: http.MethodPost,
+		Path: "/sync/gone/dismiss", Summary: "Dismiss the notice of sources found gone from their sites", Tags: tags,
+		Description:   "Clears the gone list of /sync/changes up to before, so a source found gone after the owner looked stays listed.",
+		DefaultStatus: http.StatusNoContent},
+		func(ctx context.Context, in *dismissGoneIn) (*struct{}, error) {
+			return nil, s.fail(s.Targets.DismissGone(ctx, in.Body.Before))
 		})
 
 	registerMoved(api, huma.Operation{OperationID: "compare-card-item", Method: http.MethodGet,

@@ -5,10 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
+	"reflect"
 	"slices"
-	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -20,75 +19,34 @@ import (
 	"github.com/inkandale/innkeeper/protocol"
 )
 
-const scoreInstanceSetting = "score_instance"
-
-// scoreSetting is the score_instance setting while it names an enrich
-// instance, or nil, and the enrich instances.
-func (s *Server) scoreSetting(ctx context.Context) (*plugins.InstanceInfo, []plugins.InstanceInfo, error) {
-	v, err := s.Registry.Setting(ctx, scoreInstanceSetting)
-	if err != nil {
-		return nil, nil, err
+// withScores sets q's scorers and merged browsable keys, if q may read them.
+func (s *Server) withScores(ctx context.Context, q *library.Query) error {
+	if !q.UsesScore() {
+		return nil
 	}
-	insts, err := s.Registry.InstancesWith(ctx, "enrich")
-	if err != nil {
-		return nil, nil, err
+	var err error
+	if q.Scorers, err = s.libSettings().Scorers(ctx); err != nil {
+		return err
 	}
-	id, err := strconv.ParseInt(v, 10, 64)
-	if i := slices.IndexFunc(insts, func(i plugins.InstanceInfo) bool { return i.ID == id }); err == nil && i >= 0 {
-		return &insts[i], insts, nil
-	}
-	return nil, insts, nil
-}
-
-// scoreInstance is the enrich instance whose values the grid, filters, and
-// sort use: the score_instance setting while it names an enrich instance,
-// else the only enrich instance, else nil.
-func (s *Server) scoreInstance(ctx context.Context) (*plugins.InstanceInfo, error) {
-	set, insts, err := s.scoreSetting(ctx)
-	if set != nil || err != nil {
-		return set, err
-	}
-	if len(insts) == 1 {
-		return &insts[0], nil
-	}
-	return nil, nil
-}
-
-// withScores sets q's score instance, if q uses enrichments, and returns its
-// plugin's declarations.
-func (s *Server) withScores(ctx context.Context, q *library.Query) (map[string]protocol.Enrichment, error) {
-	if !q.UsesEnrichments() {
-		return nil, nil
-	}
-	inst, err := s.scoreInstance(ctx)
-	if inst == nil {
-		return nil, err
-	}
-	q.ScoreInstance = inst.ID
-	return s.Registry.Manifests()[inst.Plugin].Enrichments, nil
-}
-
-// shownOnHits keeps the enrichments that hits carry: score keys and the grid key.
-func shownOnHits(hits []library.Hit, decl map[string]protocol.Enrichment) {
-	for _, h := range hits {
-		maps.DeleteFunc(h.Enrichments, func(k string, _ library.HitEnrichment) bool {
-			d := decl[k]
-			return d.Type != "score" && !d.Grid
-		})
-	}
+	q.Browsable, err = s.libSettings().Browsable(ctx)
+	return err
 }
 
 // searchIDs is library.SearchIDs with the score instance, for a bulk
 // selection.
 func (s *Server) searchIDs(ctx context.Context, k *library.Kind, q library.Query) ([]int64, error) {
-	if _, err := s.withScores(ctx, &q); err != nil {
+	var err error
+	if q.Library, err = s.checkLibrary(ctx, q.Library); err != nil {
+		return nil, err
+	}
+	if err := s.withScores(ctx, &q); err != nil {
 		return nil, err
 	}
 	return s.Lib.SearchIDs(ctx, k, q)
 }
 
-func toEnrichmentOut(e protocol.Enrichment) EnrichmentOut {
-	return EnrichmentOut{Type: e.Type, Label: e.Label, Range: e.Range, Grid: e.Grid}
+func toEnrichmentOut(e protocol.Enrichment, browse bool) EnrichmentOut {
+	return EnrichmentOut{Type: e.Type, Label: e.Label, Range: e.Range, Grid: e.Grid, Section: e.Section, Browse: browse}
 }
 
 // enrichmentValue is a stored value with its key's declaration.
@@ -110,10 +68,25 @@ type enrichmentKey struct {
 	EnrichmentOut
 }
 
+type enrichmentInstance struct {
+	ID     int64           `json:"id"`
+	Label  string          `json:"label"`
+	Keys   []enrichmentKey `json:"keys" doc:"The grid key first, then the rest by label."`
+	Scored bool            `json:"scored" doc:"Whether the instance has stored a value for any card"`
+}
+
+type browseKey struct {
+	Key      string `json:"key"`
+	Instance int64  `json:"instance,omitempty" doc:"Set when the key isn't merged, as plugins declare it with different types: a filter, sort, or facet on it then names this instance."`
+	EnrichmentOut
+	Instances []int64 `json:"instances" doc:"The enrich instances the key reads, highest priority first."`
+}
+
 type enrichmentKeysOut struct {
 	Body struct {
-		InstanceID *int64          `json:"instance_id" doc:"The score instance, or null when there is none."`
-		Keys       []enrichmentKey `json:"keys"`
+		Scorers   []library.Scorer     `json:"scorers" doc:"The grid keys a card's grid score reads, highest priority first."`
+		Browse    []browseKey          `json:"browse" doc:"The filter sidebar's and sort menu's keys: each browsable key, merged across the instances that declare it with one type, labeled as the highest-priority one declares it."`
+		Instances []enrichmentInstance `json:"instances" doc:"Each enabled enrich instance, with the keys its plugin declares."`
 	}
 }
 
@@ -123,6 +96,8 @@ type startEnrichIn struct {
 		CardIDs    []int64        `json:"card_ids,omitempty" maxItems:"10000" doc:"The cards to enrich. Send this or query."`
 		Query      *library.Query `json:"query,omitempty" doc:"Enriches every card the query matches, as POST /bulk selects them. Send this or card_ids."`
 		Rescore    bool           `json:"rescore,omitempty" doc:"Also send cards whose head revision already has a value from the instance. Without it, they count as skipped."`
+		Confirm    bool           `json:"confirm,omitempty" doc:"Run past the plugin's enrich_max_cards. Without it, a larger run is refused."`
+		Thorough   bool           `json:"thorough,omitempty" doc:"Ask the plugin for its most careful values rather than its fast bulk path, such as a full model evaluation."`
 	}
 }
 
@@ -137,24 +112,38 @@ func (s *Server) enrichmentRoutes(api huma.API) {
 			if (len(b.CardIDs) > 0) == (b.Query != nil) {
 				return nil, huma.Error400BadRequest("send card_ids or query")
 			}
-			if _, err := s.usable(ctx, b.InstanceID, "enrich"); err != nil {
+			inst, err := s.usable(ctx, b.InstanceID, protocol.CapabilityEnrich)
+			if err != nil {
 				return nil, err
 			}
-			ids := b.CardIDs
+			p := enrich.Payload{Rescore: b.Rescore, Thorough: b.Thorough}
+			n := 0
 			if b.Query != nil {
-				var err error
-				if ids, err = s.searchIDs(ctx, library.Card, *b.Query); err != nil {
+				// The job reads the query's cards as it goes, so the payload holds the query, not its IDs.
+				q := *b.Query
+				if q.Library, err = s.checkLibrary(ctx, q.Library); err != nil {
+					return nil, err
+				}
+				if err := s.withScores(ctx, &q); err != nil {
 					return nil, s.fail(err)
 				}
+				if n, err = s.Lib.CountMatches(ctx, library.Card, q); err != nil {
+					return nil, s.fail(err)
+				}
+				q.Page = library.Page{}
+				p.Query, p.Scorers, p.Browsable = &q, q.Scorers, q.Browsable
+			} else {
+				p.CardIDs = slices.Compact(slices.Sorted(slices.Values(b.CardIDs)))
+				n = len(p.CardIDs)
 			}
-			if len(ids) == 0 {
+			if n == 0 {
 				return nil, huma.Error400BadRequest("the query matches no cards")
 			}
-			ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-			if len(ids) > enrich.MaxCards {
-				return nil, huma.Error400BadRequest(fmt.Sprintf("a run takes at most %d cards; this one has %d", enrich.MaxCards, len(ids)))
+			if most := enrich.MaxCards(inst.Manifest); n > most && !b.Confirm {
+				return nil, huma.Error400BadRequest(fmt.Sprintf("a run of %s takes at most %d cards without confirm; this one has %d", inst.Manifest.Name, most, n))
 			}
-			return s.enqueue(ctx, jobs.Spec{Kind: enrich.Kind, InstanceID: &b.InstanceID, Payload: enrich.Payload{CardIDs: ids, Rescore: b.Rescore}})
+			p.Confirmed = b.Confirm
+			return s.enqueue(ctx, jobs.Spec{Kind: enrich.Kind, InstanceID: &b.InstanceID, Payload: p})
 		})
 
 	huma.Register(api, huma.Operation{OperationID: "get-card-enrichments", Method: http.MethodGet, Path: "/cards/{id}/enrichments",
@@ -176,10 +165,10 @@ func (s *Server) enrichmentRoutes(api huma.API) {
 			for _, v := range vals {
 				ev := enrichmentValue{Enrichment: v, EnrichmentOut: EnrichmentOut{Label: v.Key}}
 				if i := slices.IndexFunc(insts, func(i plugins.InstanceInfo) bool { return i.ID == v.InstanceID }); i >= 0 {
-					ev.InstanceName = insts[i].Name
+					ev.InstanceName = insts[i].Label
 					if m := s.Registry.Manifests()[insts[i].Plugin]; m != nil {
 						if d, ok := m.Enrichments[v.Key]; ok {
-							ev.EnrichmentOut = toEnrichmentOut(d)
+							ev.EnrichmentOut = toEnrichmentOut(d, m.Browsable(v.Key))
 						}
 					}
 				}
@@ -189,63 +178,68 @@ func (s *Server) enrichmentRoutes(api huma.API) {
 		})
 
 	huma.Register(api, huma.Operation{OperationID: "list-enrichment-keys", Method: http.MethodGet, Path: "/enrichments/keys",
-		Summary: "List the score instance's enrichment keys", Tags: tags,
-		Description: "The keys the score instance's plugin declares: those that enrichment filters and sort can use. The grid key comes first, then the rest by label."},
+		Summary: "List enrichment keys", Tags: tags,
+		Description: "The scorers, the browsable keys merged across instances, and the keys each enabled enrich instance's plugin declares: those that enrichment filters and sort can use, naming the instance."},
 		func(ctx context.Context, _ *struct{}) (*enrichmentKeysOut, error) {
 			out := &enrichmentKeysOut{}
-			out.Body.Keys = []enrichmentKey{}
-			inst, err := s.scoreInstance(ctx)
+			var err error
+			if out.Body.Scorers, err = s.libSettings().Scorers(ctx); err != nil {
+				return nil, s.fail(err)
+			}
+			browse, err := s.libSettings().BrowseKeys(ctx)
 			if err != nil {
 				return nil, s.fail(err)
 			}
-			if inst == nil {
-				return out, nil
-			}
-			out.Body.InstanceID = &inst.ID
-			for k, e := range s.Registry.Manifests()[inst.Plugin].Enrichments {
-				out.Body.Keys = append(out.Body.Keys, enrichmentKey{k, toEnrichmentOut(e)})
-			}
-			slices.SortFunc(out.Body.Keys, func(a, b enrichmentKey) int {
-				if a.Grid != b.Grid {
-					if a.Grid {
-						return -1
-					}
-					return 1
+			out.Body.Browse = make([]browseKey, len(browse))
+			for i, b := range browse {
+				out.Body.Browse[i] = browseKey{Key: b.Key, Instance: b.Instance, EnrichmentOut: toEnrichmentOut(b.Enrichment, true)}
+				for _, sc := range b.Scorers {
+					out.Body.Browse[i].Instances = append(out.Body.Browse[i].Instances, sc.Instance)
 				}
-				return cmp.Compare(a.Label, b.Label)
-			})
+			}
+			insts, err := s.libSettings().Enrichers(ctx)
+			if err != nil {
+				return nil, s.fail(err)
+			}
+			out.Body.Instances = []enrichmentInstance{}
+			for _, inst := range insts {
+				keys := []enrichmentKey{}
+				m := s.Registry.Manifests()[inst.Plugin]
+				for k, e := range m.Enrichments {
+					keys = append(keys, enrichmentKey{k, toEnrichmentOut(e, m.Browsable(k))})
+				}
+				slices.SortFunc(keys, func(a, b enrichmentKey) int {
+					if a.Grid != b.Grid {
+						if a.Grid {
+							return -1
+						}
+						return 1
+					}
+					return cmp.Compare(a.Label, b.Label)
+				})
+				scored, err := s.Lib.HasEnrichments(ctx, inst.ID)
+				if err != nil {
+					return nil, s.fail(err)
+				}
+				out.Body.Instances = append(out.Body.Instances, enrichmentInstance{inst.ID, inst.Label, keys, scored})
+			}
 			return out, nil
 		})
 }
 
-// optionalID is a body field that may be absent, null, or an ID.
-type optionalID struct {
-	Sent bool
-	ID   *int64
+// optional is a body field that may be absent, null, or a value.
+type optional[T any] struct {
+	Sent  bool
+	Value *T
 }
 
-func (o *optionalID) UnmarshalJSON(b []byte) error {
+func (o *optional[T]) UnmarshalJSON(b []byte) error {
 	o.Sent = true
-	return json.Unmarshal(b, &o.ID)
+	return json.Unmarshal(b, &o.Value)
 }
 
-func (o optionalID) Schema(r huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: "integer", Format: "int64", Nullable: true}
-}
-
-// setScoreInstance stores the score_instance setting: an enrich instance, or
-// none for nil.
-func (s *Server) setScoreInstance(ctx context.Context, id *int64) error {
-	if id == nil {
-		return s.Registry.SetSetting(ctx, scoreInstanceSetting, "")
-	}
-	// A broken instance may be picked, once it is an enrich instance; it may be fixed later.
-	info, err := s.Registry.GetInstance(ctx, *id)
-	if err != nil {
-		return s.fail(err)
-	}
-	if !s.Registry.HasCapability(info.Plugin, "enrich") {
-		return huma.Error400BadRequest(fmt.Sprintf("plugin %s can't enrich", info.Plugin))
-	}
-	return s.Registry.SetSetting(ctx, scoreInstanceSetting, strconv.FormatInt(*id, 10))
+func (o optional[T]) Schema(r huma.Registry) *huma.Schema {
+	schema := *r.Schema(reflect.TypeFor[T](), false, "")
+	schema.Nullable = true
+	return &schema
 }

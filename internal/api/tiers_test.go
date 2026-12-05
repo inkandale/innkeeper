@@ -17,6 +17,7 @@ import (
 // Operations whose tier isn't what their method suggests.
 var tierExceptions = map[string]tier.Tier{
 	"search-cards":        tier.Read,
+	"preview-rule":        tier.Read,
 	"search-lorebooks":    tier.Read,
 	"search-cards-legacy": tier.Read,
 	"check-binding":       tier.Read,
@@ -27,11 +28,15 @@ var tierExceptions = map[string]tier.Tier{
 	"push-cards":          tier.Destructive,
 	"unbind":              tier.Destructive,
 	// Autosync pushes unattended, replacing the app's copy.
-	"update-binding":    tier.Destructive,
-	"delete-instance":   tier.Destructive,
-	"create-token":      tier.Destructive,
-	"revoke-token":      tier.Destructive,
-	"delete-collection": tier.Destructive,
+	"update-binding":      tier.Destructive,
+	"delete-instance":     tier.Destructive,
+	"preview-maintenance": tier.Destructive,
+	"run-maintenance":     tier.Destructive,
+	"create-token":        tier.Destructive,
+	"revoke-token":        tier.Destructive,
+	"delete-collection":   tier.Destructive,
+	"delete-library":      tier.Destructive,
+	"purge-cards":         tier.Destructive,
 	// Plugins run as code inside Innkeeper.
 	"add-plugin-source":    tier.Destructive,
 	"delete-plugin-source": tier.Destructive,

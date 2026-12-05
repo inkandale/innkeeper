@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +47,7 @@ func sitesRegistry(t *testing.T) (*Registry, *pluginhost.Manager) {
 
 func addSites(t *testing.T, reg *Registry, plugin, name string, config map[string]any) int64 {
 	t.Helper()
-	id, err := reg.CreateInstance(context.Background(), NewInstance{Plugin: plugin, Name: name, Config: config})
+	id, err := reg.CreateInstance(context.Background(), NewInstance{Plugin: plugin, Name: new(name), Config: config})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,48 +189,103 @@ func TestParseSource(t *testing.T) {
 	}
 }
 
-func TestCreateBuiltinSitesOnce(t *testing.T) {
+func TestEnsureSingletons(t *testing.T) {
 	ctx := context.Background()
 	dirs := Dirs{Builtin: t.TempDir(), Installed: t.TempDir()}
 	if err := os.Rename(testutil.FakePluginWith(t, []string{"sites"}), filepath.Join(dirs.Builtin, "fake")); err != nil {
 		t.Fatal(err)
 	}
-	sites := "protocol = 1\ncommand = [\"./x\"]\ncapabilities = [\"sites\"]\n"
-	writeManifest(t, filepath.Join(dirs.Builtin, "keyed"), "name = \"keyed\"\nversion = \"1\"\nsecrets = [\"key\"]\n"+sites)
-	writeManifest(t, filepath.Join(dirs.Builtin, "configured"), "name = \"configured\"\nversion = \"1\"\n"+sites+
+	// The fake allows many instances; this one is a singleton with no setup.
+	head := "version = \"1\"\nprotocol = 1\ncommand = [\"./x\"]\n"
+	writeManifest(t, filepath.Join(dirs.Builtin, "solo"), "name = \"solo\"\n"+head+"capabilities = [\"codec\"]\nformats = [\"png\"]\n")
+	writeManifest(t, filepath.Join(dirs.Builtin, "keyed"), "name = \"keyed\"\n"+head+"capabilities = [\"import\"]\nsecrets = [\"key\"]\n")
+	writeManifest(t, filepath.Join(dirs.Builtin, "configured"), "name = \"configured\"\n"+head+"capabilities = [\"import\"]\n"+
 		"[config]\ntype = \"object\"\nrequired = [\"url\"]\n")
-	writeManifest(t, filepath.Join(dirs.Builtin, "login"), manifestFor("login", "1.0.0"))
+	writeManifest(t, filepath.Join(dirs.Builtin, "login"), "name = \"login\"\n"+head+"capabilities = [\"auth\"]\n")
+	writeManifest(t, filepath.Join(dirs.Builtin, "many"), "name = \"many\"\n"+head+"capabilities = [\"import\"]\nmultiple_instances = true\n")
 	pool := testdb.New(t)
 	api, worker := openWith(t, pool, dirs), openWith(t, pool, dirs)
+	// Another plugin's instance by solo's name doesn't stop solo's.
+	if _, err := api.CreateInstance(ctx, NewInstance{Plugin: "many", Name: new("solo")}); err != nil {
+		t.Fatal(err)
+	}
 
 	// The api and the worker start at once.
-	created := make(chan int, 2)
+	created := make(chan []string, 2)
 	for _, reg := range []*Registry{api, worker} {
 		go func() {
-			n, err := reg.CreateBuiltinSites(ctx)
+			names, err := reg.EnsureSingletons(ctx)
 			if err != nil {
 				t.Error(err)
 			}
-			created <- n
+			created <- names
 		}()
 	}
-	if n := <-created + <-created; n != 1 {
-		t.Fatalf("created %d instances, want 1", n)
+	if got := slices.Sorted(slices.Values(append(<-created, <-created...))); !slices.Equal(got, []string{"solo"}) {
+		t.Fatalf("created %v, want [solo]", got)
 	}
 	list, err := api.ListInstances(ctx)
-	if err != nil || len(list) != 1 || list[0].Plugin != "fake" {
-		t.Fatalf("instances = %+v, %v; want one of fake only", list, err)
-	}
-	mgr := pluginhost.NewManager(nil, time.Minute, quiet)
-	t.Cleanup(mgr.Close)
-	if got, err := api.DetectSources(ctx, mgr, library.Card, []byte(fakePage)); err != nil || tags(got) != "fake:x/y:" {
-		t.Fatalf("detect = %s, %v; want the built-in instance's source", tags(got), err)
+	if err != nil || len(list) != 2 || list[1].Plugin != "solo" || list[1].Name != nil {
+		t.Fatalf("instances = %+v, %v; want many's and an unnamed solo", list, err)
 	}
 
-	if err := api.DeleteInstance(ctx, list[0].ID); err != nil {
+	if err := api.DeleteInstance(ctx, list[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := worker.CreateBuiltinSites(ctx); err != nil || n != 0 {
-		t.Fatalf("after the owner deleted it: created %d, %v; want it to stay deleted", n, err)
+	if names, err := worker.EnsureSingletons(ctx); err != nil || len(names) != 0 {
+		t.Fatalf("after the owner deleted it: created %v, %v; want it to stay deleted", names, err)
+	}
+}
+
+func TestSitesInstancesSkipsDisabledInstance(t *testing.T) {
+	ctx := context.Background()
+	reg, _ := sitesRegistry(t)
+	old := addSites(t, reg, "a", "A", nil)
+	next := addSites(t, reg, "a", "A2", nil)
+	disabled := true
+	if err := reg.UpdateInstance(ctx, old, InstanceEdit{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.SitesInstances(ctx)
+	if err != nil || len(got) != 1 || got[0].ID != strconv.FormatInt(next, 10) {
+		t.Fatalf("SitesInstances = %+v, %v; want only instance %d", got, err, next)
+	}
+}
+
+func TestSingletonSearchesGetTheInstanceAndNeverFailIt(t *testing.T) {
+	ctx := context.Background()
+	dirs := Dirs{Builtin: t.TempDir(), Installed: t.TempDir()}
+	writeManifest(t, filepath.Join(dirs.Builtin, "solo"), "name = \"solo\"\nversion = \"1\"\nprotocol = 1\ncommand = [\"./x\"]\ncapabilities = [\"codec\"]\nformats = [\"png\"]\n")
+	pool := testdb.New(t)
+	reg := openWith(t, pool, dirs)
+	reg.manifests["solo"].Searches = map[string]protocol.Search{
+		"nested": {Name: "Nested", Filter: map[string]any{"and": []any{map[string]any{"not": map[string]any{"enrichment": "problems", "is": "x"}}}}},
+		"taken":  {Name: "Taken", Filter: map[string]any{"tag": "x"}},
+	}
+	// All three names of "taken" are in use.
+	if _, err := pool.Exec(ctx, `INSERT INTO saved_search (name, filter) VALUES ('Taken', '{"tag":"y"}'), ('Taken (solo)', '{"tag":"y"}')`); err != nil {
+		t.Fatal(err)
+	}
+	var next int64
+	if err := pool.QueryRow(ctx, `SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM plugin_instance_id_seq`).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO saved_search (name, filter) VALUES ('Taken (solo ' || $1::text || ')', '{"tag":"y"}')`, strconv.FormatInt(next, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := reg.EnsureSingletons(ctx); err != nil || !slices.Equal(names, []string{"solo"}) {
+		t.Fatalf("created %v, %v", names, err)
+	}
+	var id int64
+	var filter string
+	if err := pool.QueryRow(ctx, `SELECT i.id, s.filter::text FROM plugin_instance i, saved_search s WHERE s.name = 'Nested'`).Scan(&id, &filter); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"and": [{"not": {"is": "x", "instance": ` + strconv.FormatInt(id, 10) + `, "enrichment": "problems"}}]}`; filter != want {
+		t.Fatalf("filter = %s, want %s", filter, want)
+	}
+	var skipped int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM saved_search WHERE instance_id IS NOT NULL`).Scan(&skipped); err != nil || skipped != 1 {
+		t.Fatalf("instance searches = %d, %v; want only Nested", skipped, err)
 	}
 }

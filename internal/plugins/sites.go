@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/protocol"
@@ -28,26 +30,17 @@ var ErrBadSource = errors.New("sites plugin sent an invalid source")
 // SitesInstances returns the oldest working instance of each plugin that
 // declares sites, ordered by that instance's ID.
 func (r *Registry) SitesInstances(ctx context.Context) ([]pluginhost.Instance, error) {
-	list, err := r.InstancesWith(ctx, "sites")
+	list, err := r.WorkingInstancesWith(ctx, protocol.CapabilitySites)
 	if err != nil {
 		return nil, err
 	}
 	var out []pluginhost.Instance
 	seen := map[string]bool{}
-	for _, i := range list {
-		if i.BrokenError != nil || seen[i.Plugin] {
-			continue
+	for _, w := range list {
+		if !seen[w.Info.Plugin] {
+			seen[w.Info.Plugin] = true
+			out = append(out, w.Instance)
 		}
-		inst, err := r.Instance(ctx, i.ID)
-		// Broken or deleted since the list was read.
-		if errors.Is(err, ErrBroken) || errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		seen[i.Plugin] = true
-		out = append(out, inst)
 	}
 	return out, nil
 }
@@ -153,35 +146,34 @@ func (r *Registry) ParseSource(ctx context.Context, mgr *pluginhost.Manager, k *
 	return library.Source{}, fmt.Errorf("%w: no installed plugin knows source kind %q", library.ErrInvalid, in.Kind)
 }
 
-// CreateBuiltinSites creates one instance of each built-in plugin that
-// declares sites and needs no config or secrets, so a new server detects
-// sources with no setup. A setting records each plugin it ran for, so an
-// instance the owner deletes stays deleted. It returns how many it created.
-func (r *Registry) CreateBuiltinSites(ctx context.Context) (int, error) {
-	r.mu.RLock()
-	builtin := maps.Clone(r.builtin)
-	r.mu.RUnlock()
-	created := 0
-	for _, name := range slices.Sorted(maps.Keys(builtin)) {
-		m := builtin[name]
+// EnsureSingletons creates the instance of each loaded singleton plugin that
+// needs no setup, so it works as soon as it's installed. Themes have no
+// instance, and a login instance decides who signs in, so neither is made.
+// A setting records each plugin it ran for, so an instance the owner
+// deletes stays deleted. It returns the plugins it created instances for.
+func (r *Registry) EnsureSingletons(ctx context.Context) ([]string, error) {
+	manifests := r.Manifests()
+	var created []string
+	for _, name := range slices.Sorted(maps.Keys(manifests)) {
+		m := manifests[name]
 		required, _ := m.Config["required"].([]any)
-		if !m.Has("sites") || len(m.Secrets) > 0 || len(required) > 0 {
+		if m.AllowsManyInstances() || m.IsTheme() || len(m.Secrets) > 0 || len(required) > 0 {
 			continue
 		}
-		ok, err := r.createBuiltinOnce(ctx, name)
+		ok, err := r.createSingletonOnce(ctx, name)
 		if err != nil {
 			return created, fmt.Errorf("create %s instance: %w", name, err)
 		}
 		if ok {
-			created++
+			created = append(created, name)
 		}
 	}
 	return created, nil
 }
 
-// createBuiltinOnce runs in one transaction, so the api and worker starting
+// createSingletonOnce runs in one transaction, so the api and worker starting
 // together create one instance between them.
-func (r *Registry) createBuiltinOnce(ctx context.Context, plugin string) (bool, error) {
+func (r *Registry) createSingletonOnce(ctx context.Context, plugin string) (bool, error) {
 	sealed, err := r.box.Seal(nil)
 	if err != nil {
 		return false, err
@@ -191,17 +183,29 @@ func (r *Registry) createBuiltinOnce(ctx context.Context, plugin string) (bool, 
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockPlugin(ctx, tx, plugin); err != nil {
+		return false, err
+	}
+	// The key predates singletons; renaming it would recreate deleted instances.
 	tag, err := tx.Exec(ctx, `INSERT INTO setting (key, value) VALUES ($1, 'created') ON CONFLICT DO NOTHING`,
 		"builtin-instance:"+plugin)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	// An owner who already has an instance, or one by that name, needs no other.
-	tag, err = tx.Exec(ctx, `INSERT INTO plugin_instance (plugin, name, secrets)
-		SELECT $1, $1, $2 WHERE NOT EXISTS (SELECT 1 FROM plugin_instance WHERE plugin = $1)
-		ON CONFLICT (name) DO NOTHING`, plugin, sealed)
+	// An owner who already has an instance needs no other.
+	var id int64
+	err = tx.QueryRow(ctx, `INSERT INTO plugin_instance (plugin, secrets)
+		SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM plugin_instance WHERE plugin = $1) RETURNING id`, plugin, sealed).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, tx.Commit(ctx)
+	}
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, tx.Commit(ctx)
+	if m, ok := r.manifest(plugin); ok {
+		if err := createSearches(ctx, tx, id, m.DisplayName(), m); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }

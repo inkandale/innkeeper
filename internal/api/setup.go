@@ -64,7 +64,7 @@ func (s *Server) Bootstrap(ctx context.Context, ownerHash string) error {
 func (s *Server) createOwnerLogin(ctx context.Context, plugin string, secrets map[string]string, subject string) (int64, error) {
 	name := "Login"
 	for n := 2; ; n++ {
-		id, err := s.Registry.CreateInstance(ctx, plugins.NewInstance{Plugin: plugin, Name: name,
+		id, err := s.Registry.CreateInstance(ctx, plugins.NewInstance{Plugin: plugin, Name: &name,
 			Secrets: secrets, OwnerSubject: &subject})
 		if !errors.Is(err, plugins.ErrNameTaken) || n > 10 {
 			return id, err
@@ -73,12 +73,22 @@ func (s *Server) createOwnerLogin(ctx context.Context, plugin string, secrets ma
 	}
 }
 
-// ensureSetupCode returns the setup code, making and logging one if needed.
+// setupLogEvery limits how often opening /setup logs the code, since
+// anyone can open it.
+const setupLogEvery = time.Minute
+
+// ensureSetupCode returns the setup code, making one if needed. It logs the
+// code unless it did within setupLogEvery, so the owner finds it near the end
+// of the log.
 func (s *Server) ensureSetupCode() string {
 	s.setupMu.Lock()
 	defer s.setupMu.Unlock()
 	if s.setupCode == "" {
 		s.setupCode = groupCode(rand.Text())
+		s.setupLogged = time.Time{}
+	}
+	if time.Since(s.setupLogged) >= setupLogEvery {
+		s.setupLogged = time.Now()
 		s.Log.Warn("server is unclaimed; open /setup and enter the setup code", "code", s.setupCode)
 	}
 	return s.setupCode
@@ -124,6 +134,7 @@ func codeMatches(want, got string) bool {
 
 type setupPlugin struct {
 	Plugin string          `json:"plugin"`
+	Title  string          `json:"title" doc:"The plugin's display name."`
 	Form   json.RawMessage `json:"form" doc:"JSON Schema of the fields to ask for."`
 }
 
@@ -163,7 +174,7 @@ func (s *Server) setupRoutes(api huma.API) {
 			names := slices.Sorted(maps.Keys(manifests))
 			for _, name := range names {
 				m := manifests[name]
-				if !m.Has("auth") {
+				if !m.Has(protocol.CapabilityAuth) {
 					continue
 				}
 				var res protocol.AuthSetupResult
@@ -176,7 +187,7 @@ func (s *Server) setupRoutes(api huma.API) {
 					s.Log.Warn("auth.setup failed", "plugin", name, "err", err)
 					continue
 				}
-				out.Body = append(out.Body, setupPlugin{Plugin: name, Form: res.Form})
+				out.Body = append(out.Body, setupPlugin{Plugin: name, Title: m.DisplayName(), Form: res.Form})
 			}
 			return out, nil
 		})
@@ -202,7 +213,7 @@ func (s *Server) setupRoutes(api huma.API) {
 				return nil, refuse()
 			}
 			m := s.Registry.Manifests()[in.Body.Plugin]
-			if m == nil || !m.Has("auth") {
+			if m == nil || !m.Has(protocol.CapabilityAuth) {
 				return nil, huma.Error400BadRequest("no such login plugin: " + in.Body.Plugin)
 			}
 			var res protocol.AuthSetupCompleteResult
@@ -234,6 +245,6 @@ func (s *Server) setupRoutes(api huma.API) {
 			if err != nil {
 				return nil, s.fail(err)
 			}
-			return &cookiesOut{SetCookie: []*http.Cookie{s.cookie(sessionCookie, secret, auth.SessionTTL)}}, nil
+			return &cookiesOut{SetCookie: []*http.Cookie{s.cookie(ctx, sessionCookie, secret, auth.SessionTTL)}}, nil
 		})
 }

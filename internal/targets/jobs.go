@@ -1,11 +1,11 @@
 package targets
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/inkandale/innkeeper/internal/bulk"
 	"github.com/inkandale/innkeeper/internal/jobs"
@@ -17,7 +17,7 @@ import (
 const (
 	PushKind = "target.push"
 	ScanKind = "target.scan"
-	// SourceCheckKind follows and checks every site source; see CheckSources.
+	// SourceCheckKind follows and checks one library's site sources; see CheckSources.
 	SourceCheckKind = "target.source-check"
 )
 
@@ -57,13 +57,10 @@ func (s *Service) EnqueuePush(ctx context.Context, q *jobs.Queue, k *library.Kin
 // preview would differ now, and each push may replace the app copy the
 // preview counted. Without it, each may replace only a copy unchanged since
 // its last push or resolve. A push whose app copy differs fails with
-// ErrAppChanged.
+// ErrAppChanged. Cards a block rule keeps off the app are left out.
 func (s *Service) EnqueueBulkPush(ctx context.Context, q *jobs.Queue, lk *library.Kind, instanceID int64, ids []int64, newCopy bool, confirm string) (jobs.Job, error) {
 	k := targetKind(lk)
-	ids = slices.Clone(ids)
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	preview, bound, err := s.bulkPreview(ctx, k, instanceID, ids)
+	preview, bound, ids, err := s.bulkPreview(ctx, k, instanceID, ids)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -110,8 +107,9 @@ func (s *Service) RunPush(ctx context.Context, r *jobs.Run) error {
 	b, err := s.push(ctx, k, *r.InstanceID, id, p.NewCopy, key, &pushExpect{lastPush: p.LastPush, appHash: p.AppHash, createOnly: p.CreateOnly})
 	switch {
 	case errors.Is(err, errAlreadyPushed):
+		// ponytail: an attempt that pushed but died before finishing counts 0 here.
 		var bindingID int64
-		if err := s.pool.QueryRow(ctx, `SELECT id FROM binding WHERE instance_id = $1 AND `+k.FK+` = $2`,
+		if err := s.pool.QueryRow(ctx, `SELECT id FROM binding WHERE instance_id = $1 AND `+k.FK+` = $2 AND NOT imported`,
 			*r.InstanceID, id).Scan(&bindingID); err != nil {
 			return err
 		}
@@ -126,6 +124,9 @@ func (s *Service) RunPush(ctx context.Context, r *jobs.Run) error {
 	raw, err := json.Marshal(map[string]any{"binding_id": b.ID, "remote_id": b.RemoteID})
 	if err != nil {
 		return err
+	}
+	if !k.isLorebook() {
+		r.AddCardsChanged(1)
 	}
 	r.SetProgress(raw)
 	return nil
@@ -149,11 +150,22 @@ func (s *Service) RunScan(ctx context.Context, r *jobs.Run) error {
 	return err
 }
 
+// SourceCheckPayload is a SourceCheckKind job's payload.
+type SourceCheckPayload struct {
+	// Library is the library to check; 0 means library.DefaultLibrary.
+	Library int64 `json:"library,omitempty"`
+}
+
 // RunSourceCheck is the jobs.Handler for SourceCheckKind.
 func (s *Service) RunSourceCheck(ctx context.Context, r *jobs.Run) error {
-	_, err := s.CheckSources(ctx, func(p ScanProgress) {
+	var p SourceCheckPayload
+	if err := json.Unmarshal(r.Payload, &p); err != nil {
+		return fmt.Errorf("source check payload: %w", err)
+	}
+	res, err := s.CheckSources(ctx, cmp.Or(p.Library, library.DefaultLibrary), func(p ScanProgress) {
 		raw, _ := json.Marshal(p)
 		r.SetProgress(raw)
 	})
+	r.AddCardsChanged(res.cardsApplied)
 	return err
 }

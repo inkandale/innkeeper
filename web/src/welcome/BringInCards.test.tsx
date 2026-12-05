@@ -9,7 +9,7 @@ function json(body: unknown, status = 200) {
 }
 
 const plugin = (name: string, capabilities: string[]) => ({ name, source: "official", version: "0.1.0", capabilities, secrets: [] });
-const instance = (id: number, plugin: string, name: string) => ({ id, plugin, name, config: {}, secrets: [] });
+const instance = (id: number, plugin: string, name: string) => ({ id, plugin, name, label: name, config: {}, secrets: [] });
 const job = (id: number) => ({ id, kind: "import", status: "queued", attempts: 0, max_attempts: 3, payload: {}, progress: null, created_at: "", run_after: "" });
 
 let plugins: unknown[];
@@ -78,6 +78,24 @@ test("syncs an app that can be read", async () => {
   expect(await screen.findByRole("link", { name: /queued/ })).toHaveAttribute("href", "/sync/reconciles/1");
 });
 
+test("says what syncing an app does", async () => {
+  plugins = [plugin("lumiverse", ["push", "pull"])];
+  instances = [instance(5, "lumiverse", "Lumiverse")];
+  renderStep();
+  expect(await screen.findByText(/copies the app's characters and world books into your library/)).toBeInTheDocument();
+});
+
+test("imports the folder an importer reads", async () => {
+  plugins = [{ ...plugin("card-import", ["import"]), inputs: ["file", "folder"] }];
+  instances = [instance(6, "card-import", "Card import")];
+  renderStep();
+  await userEvent.click(await screen.findByRole("button", { name: "Import folder" }));
+  await vi.waitFor(() =>
+    expect(sent).toEqual([{ method: "POST", path: "/api/imports", body: { instance_id: 6, library: 1, params: {} } }]),
+  );
+  expect(await screen.findByRole("link", { name: /Card import/ })).toHaveAttribute("href", "/settings/jobs/1");
+});
+
 test("uploads files to the card importer", async () => {
   plugins = [{ ...plugin("card-import", ["import"]), inputs: ["file"] }];
   instances = [instance(6, "card-import", "card-import")];
@@ -92,7 +110,7 @@ test("uploads files to the card importer", async () => {
   await vi.waitFor(() =>
     expect(sent).toEqual([
       { method: "POST", path: "/api/blobs" },
-      { method: "POST", path: "/api/imports", body: { instance_id: 6, params: { blob: "abc", name: "brakka.png" } } },
+      { method: "POST", path: "/api/imports", body: { instance_id: 6, library: 1, params: { blob: "abc", name: "brakka.png" } } },
     ]),
   );
   expect(await screen.findByText(/brakka\.png/)).toBeInTheDocument();
@@ -108,7 +126,7 @@ test("imports a page URL with the URL importer", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Import" }));
   await vi.waitFor(() =>
     expect(sent).toEqual([
-      { method: "POST", path: "/api/imports", body: { instance_id: 7, params: { url: "https://chub.ai/characters/u/brakka" } } },
+      { method: "POST", path: "/api/imports", body: { instance_id: 7, library: 1, params: { url: "https://chub.ai/characters/u/brakka" } } },
     ]),
   );
   expect(await screen.findByRole("link", { name: /brakka/ })).toHaveAttribute("href", "/settings/jobs/1");
@@ -125,7 +143,7 @@ test("any importer offers the inputs its manifest declares", async () => {
   await userEvent.type(screen.getByLabelText("Import from a page URL"), "https://x.test/a");
   await userEvent.click(screen.getByRole("button", { name: "Import" }));
   await vi.waitFor(() =>
-    expect(sent).toEqual([{ method: "POST", path: "/api/imports", body: { instance_id: 8, params: { url: "https://x.test/a" } } }]),
+    expect(sent).toEqual([{ method: "POST", path: "/api/imports", body: { instance_id: 8, library: 1, params: { url: "https://x.test/a" } } }]),
   );
 });
 

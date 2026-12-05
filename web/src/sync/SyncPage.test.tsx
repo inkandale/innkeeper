@@ -11,17 +11,20 @@ function json(body: unknown, status = 200) {
 
 const now = new Date().toISOString();
 let posts: { path: string; body: unknown }[];
+let searchBodies: unknown[];
 beforeEach(() => {
+  searchBodies = [];
   posts = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
       const u = new URL(req.url);
+      if (u.pathname === "/api/libraries") return new Response(JSON.stringify([1, 2, 3].map((id) => ({ id, name: `Library ${id}`, cards: 0, lorebooks: 0, created_at: "2026-10-01T00:00:00Z" }))), { headers: { "Content-Type": "application/json" } });
       if (u.pathname === "/api/instances")
         return json([
-          { id: 2, name: "Lumiverse", plugin: "lumiverse" },
-          { id: 3, name: "Cards folder", plugin: "folder" },
-          { id: 4, name: "URL import", plugin: "url-import" },
+          { id: 2, label: "Lumiverse", name: "Lumiverse", plugin: "lumiverse" },
+          { id: 3, label: "Cards folder", name: "Cards folder", plugin: "folder" },
+          { id: 4, label: "URL import", name: "URL import", plugin: "url-import" },
         ]);
       if (u.pathname === "/api/plugins")
         return json([
@@ -29,6 +32,7 @@ beforeEach(() => {
           { name: "folder", capabilities: ["import"] },
           { name: "url-import", capabilities: ["import", "sites", "pull"] },
         ]);
+      if (u.pathname === "/api/cards/search") searchBodies.push(await req.clone().json());
       if (u.pathname === "/api/cards/search")
         return json({
           hits: [], total: 10,
@@ -40,7 +44,7 @@ beforeEach(() => {
         return json({ rows: [], counts: { "2": { differs: 2, both_changed: 1, error: 1, new: 3, ahead: 3, missing: 2 }, "4": { update: 2, missing: 1, error: 1 } } });
       if (u.pathname === "/api/jobs/6") return json({ id: 6, kind: "x", status: "running", created_at: now, payload: {}, progress: {} });
       if (req.method === "POST" && u.pathname !== "/api/cards/search") {
-        posts.push({ path: u.pathname, body: await req.json().catch(() => undefined) });
+        posts.push({ path: u.pathname + u.search, body: await req.json().catch(() => undefined) });
         return json({ id: 6, kind: "x", status: "queued", created_at: now, payload: {}, progress: {} }, 202);
       }
       return json([]);
@@ -69,7 +73,7 @@ test("lists target apps with their counts and last sync", async () => {
   const row = await screen.findByRole("row", { name: /Lumiverse/ });
   await waitFor(() => expect(within(row).getAllByRole("cell")[2]).toHaveTextContent("7"));
   expect(screen.getAllByRole("columnheader").map((c) => c.textContent)).toEqual(
-    ["Target", "In sync (cards)", "Needs you", "Not pushed", "Missing", "Can't check", "Last sync"],
+    ["App", "Up to date", "Needs you", "Edits not pushed", "Missing", "Can't check", "Last sync"],
   );
   expect(within(row).getAllByRole("cell").map((c) => c.textContent).slice(0, 6)).toEqual(["Lumiverse", "5", "7", "3", "2", "4"]);
   expect(within(row).getByRole("link", { name: "7" })).toHaveAttribute("href", "/sync/changes?instance_id=2");
@@ -85,7 +89,7 @@ test("lists target apps with their counts and last sync", async () => {
 test("Can't check shows only when it isn't zero", async () => {
   vi.mocked(fetch).mockImplementation(async (req) => {
     const u = new URL((req as Request).url);
-    if (u.pathname === "/api/instances") return json([{ id: 2, name: "Lumiverse", plugin: "lumiverse" }]);
+    if (u.pathname === "/api/instances") return json([{ id: 2, label: "Lumiverse", name: "Lumiverse", plugin: "lumiverse" }]);
     if (u.pathname === "/api/plugins") return json([{ name: "lumiverse", capabilities: ["push"] }]);
     if (u.pathname === "/api/cards/search") return json({ hits: [], total: 5, facets: { targets: [{ instance: 2, is: "in_sync", cards: 5 }] } });
     if (u.pathname === "/api/sync/changes") return json({ rows: [], counts: {} });
@@ -117,20 +121,23 @@ test("Refresh starts a scan", async () => {
   expect(await screen.findByText("Refreshing every app…")).toBeInTheDocument();
 });
 
-test("site sources get their own line: their changes and a check of every source", async () => {
+test("site sources get their own line: their changes and a check of every source in the last library used", async () => {
+  localStorage.setItem("innkeeper.library", "2");
   renderSync();
   const updates = await screen.findByRole("link", { name: "4 changes on their sites" });
   expect(updates).toHaveAttribute("href", "/sync/changes?instance_id=4");
   expect(screen.queryByRole("row", { name: /URL import/ })).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-  await waitFor(() => expect(posts).toEqual([{ path: "/api/source-checks", body: undefined }]));
-  expect(await screen.findByText("Checking every source for updates…")).toBeInTheDocument();
+  await waitFor(() => expect(posts).toEqual([{ path: "/api/source-checks?library=2", body: undefined }]));
+  expect(searchBodies).toContainEqual(expect.objectContaining({ library: 2, facets: ["targets"] }));
+  expect(await screen.findByText("Checking every source in Library 2 for updates…")).toBeInTheDocument();
+  localStorage.clear();
 });
 
 test("with only site sources, the Changes link still shows", async () => {
   vi.mocked(fetch).mockImplementation(async (req) => {
     const u = new URL((req as Request).url);
-    if (u.pathname === "/api/instances") return json([{ id: 4, name: "URL import", plugin: "url-import" }]);
+    if (u.pathname === "/api/instances") return json([{ id: 4, label: "URL import", name: "URL import", plugin: "url-import" }]);
     if (u.pathname === "/api/plugins") return json([{ name: "url-import", capabilities: ["import", "sites", "pull"] }]);
     if (u.pathname === "/api/sync/changes") return json({ rows: [], counts: {} });
     return json([]);
@@ -138,4 +145,29 @@ test("with only site sources, the Changes link still shows", async () => {
   renderSync();
   expect(await screen.findByRole("link", { name: "Changes" })).toHaveAttribute("href", "/sync/changes");
   expect(screen.getByRole("link", { name: "0 changes on their sites" })).toBeInTheDocument();
+});
+
+test("names sources gone from their sites and dismisses the notice", async () => {
+  const gone = [
+    { kind: "card", id: 7, name: "Vyr", gone_at: "2026-11-30T10:00:00Z" },
+    { kind: "lorebook", id: 8, name: "Forge lore", gone_at: "2026-11-29T10:00:00Z" },
+  ];
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (req) => {
+    const r = req as Request;
+    if (new URL(r.url).pathname === "/api/sync/changes") return json({ rows: [], counts: {}, gone });
+    if (new URL(r.url).pathname === "/api/sync/gone/dismiss") {
+      posts.push({ path: "/api/sync/gone/dismiss", body: await r.json() });
+      gone.length = 0;
+      return new Response(null, { status: 204 });
+    }
+    return base(req);
+  });
+  renderSync();
+  expect(await screen.findByText(/2 items are gone from their sites/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Vyr" })).toHaveAttribute("href", "/cards/7");
+  expect(screen.getByRole("link", { name: "Forge lore" })).toHaveAttribute("href", "/lorebooks/8");
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(screen.queryByText(/gone from their sites/)).not.toBeInTheDocument());
+  expect(posts).toContainEqual({ path: "/api/sync/gone/dismiss", body: { before: "2026-11-30T10:00:00Z" } });
 });

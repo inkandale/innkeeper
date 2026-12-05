@@ -50,13 +50,13 @@ func backupCmd(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	pool, err := openDB(ctx, 0)
+	pool, err := openDB(ctx, slog.Default(), 0)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	for _, t := range types {
-		info, err := backup.Write(ctx, pool, t, backup.Options{Dir: args[0], DatabaseURL: dbURL, Store: store, Box: box})
+		info, err := backup.Write(ctx, pool, t, backup.Options{Dir: args[0], DatabaseURL: dbURL, Store: store, Box: box, Version: buildVersion()})
 		if err != nil {
 			return fmt.Errorf("back up %s: %w", t, err)
 		}
@@ -149,8 +149,8 @@ func restoreCmd(args []string) error {
 		}
 	}
 	if config {
-		// Restored plugin instances may name plugins whose databases need repair.
-		return svc.registry.ProvisionDatabases(ctx, os.Getenv("INNKEEPER_DATABASE_URL"))
+		// Restored installs may be missing here, and their databases need repair.
+		return svc.registry.RestoreInstalls(ctx)
 	}
 	return nil
 }

@@ -2,14 +2,19 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inkandale/innkeeper/internal/testutil"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -24,15 +29,20 @@ func failed(results []Result) map[string]error {
 	return out
 }
 
+func methodNotFound(err error) bool {
+	var rpcErr *protocol.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound
+}
+
 // The check sends no config, so the fake's list and delete methods return an error,
 // which counts as an answer.
 func TestWellBehavedPluginPasses(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePlugin(t), quiet)
+	results, err := Check(context.Background(), testutil.FakePlugin(t), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 7 {
-		t.Fatalf("ran %d checks, want 7", len(results))
+	if len(results) != 8 {
+		t.Fatalf("ran %d checks, want 8", len(results))
 	}
 	if f := failed(results); len(f) > 0 {
 		t.Fatalf("checks failed: %v", f)
@@ -50,12 +60,12 @@ func TestMisbehavingPluginsFail(t *testing.T) {
 		{"crash-unknown", "exits after shutdown", "already exited"},
 		{"no-shutdown", "answers shutdown", "no response within"},
 		{"bad-describe", "target.describe returns a valid description", "fields is empty"},
-		{"bad-list", "a pull target answers target.list and target.list_lorebooks", "no remote_id"},
+		{"bad-list", checkListsName, "no remote_id"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.mode+"/"+tt.check, func(t *testing.T) {
-			results, err := Check(context.Background(), testutil.FakePlugin(t, "-mode="+tt.mode), quiet)
+			results, err := Check(context.Background(), testutil.FakePlugin(t, "-mode="+tt.mode), Options{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +81,7 @@ func TestMisbehavingPluginsFail(t *testing.T) {
 }
 
 func TestDescribePullNeedsCapability(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +92,7 @@ func TestDescribePullNeedsCapability(t *testing.T) {
 }
 
 func TestCodecChecks(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +103,7 @@ func TestCodecChecks(t *testing.T) {
 		t.Fatalf("checks failed: %v", f)
 	}
 
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}, "-mode=bad-codec"), quiet)
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}, "-mode=bad-codec"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +119,7 @@ func TestCodecChecks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.mode, func(t *testing.T) {
-			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}, "-mode="+tt.mode), quiet)
+			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"codec"}, "-mode="+tt.mode), Options{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,25 +131,115 @@ func TestCodecChecks(t *testing.T) {
 }
 
 func TestToolChecks(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"mcp"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"mcp"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err, ok := failed(results)["mcp.tools returns valid tools"]; ok {
-		t.Fatalf("good tools failed: %v", err)
+	if f := failed(results); len(f) > 0 {
+		t.Fatalf("good tools failed: %v", f)
 	}
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"mcp"}, "-mode=bad-tools"), quiet)
+	if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == checkMCPCallsName }) {
+		t.Fatalf("no mcp.call check in %v", results)
+	}
+	tests := []struct{ mode, check, wantErr string }{
+		{"bad-tools", checkMCPToolsName, "lowercase letters"},
+		{"no-tool-call", checkMCPCallsName, "method not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"mcp"}, "-mode="+tt.mode), Options{}, quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := failed(results)[tt.check]; got == nil || !strings.Contains(got.Error(), tt.wantErr) {
+				t.Fatalf("check %q: got %v, want %q", tt.check, got, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPushTargetMustNameWhatItPut(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}, "-mode=bad-put"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := failed(results)["mcp.tools returns valid tools"]; err == nil || !strings.Contains(err.Error(), "lowercase letters") {
-		t.Fatalf("bad tools: %v", err)
+	if got := failed(results)[checkPutName]; got == nil || !strings.Contains(got.Error(), "remote_id is empty") {
+		t.Fatalf("got %v, want an empty remote_id failure", got)
+	}
+}
+
+// With a store, the put check puts the card and its standalone lorebook,
+// and deletes both.
+func TestPutCheckCleansUpWhatItPut(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Config: map[string]any{"dir": dir, "lorebooks": "standalone"}}
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}), opts, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(results); len(f) > 0 {
+		t.Fatalf("checks failed: %v", f)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(left) > 0 {
+		t.Fatalf("the check left %v", left)
+	}
+}
+
+func TestImportChecks(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"import"}), Options{}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(results); len(f) > 0 {
+		t.Fatalf("checks failed: %v", f)
+	}
+	if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == checkImportName }) {
+		t.Fatalf("no import check in %v", results)
+	}
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"import"}, "-mode=no-import"), Options{}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := failed(results)[checkImportName]; !methodNotFound(got) {
+		t.Fatalf("an importer without import.run: got %v, want a -32601 failure", got)
+	}
+}
+
+func TestSettingsChecks(t *testing.T) {
+	for _, mode := range []string{"", "-mode=settings-no-defaults"} {
+		results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"settings"}, mode), Options{}, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := failed(results); len(f) > 0 {
+			t.Fatalf("%q: checks failed: %v", mode, f)
+		}
+		for _, name := range []string{checkSettingsDefaultsName, checkSettingsRunName} {
+			if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == name }) {
+				t.Errorf("%q: no %q check in %v", mode, name, results)
+			}
+		}
+	}
+	tests := []struct{ mode, check, wantErr string }{
+		{"settings-defaults-error", checkSettingsDefaultsName, "no defaults today"},
+		{"no-settings-run", checkSettingsRunName, "test: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"settings"}, "-mode="+tt.mode), Options{}, quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := failed(results)[tt.check]; got == nil || !strings.Contains(got.Error(), tt.wantErr) {
+				t.Fatalf("check %q: got %v, want %q", tt.check, got, tt.wantErr)
+			}
+		})
 	}
 }
 
 func TestSetupCheck(t *testing.T) {
 	const name = "auth.setup returns a form or -32601"
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"auth"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"auth"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,23 +250,26 @@ func TestSetupCheck(t *testing.T) {
 		t.Fatalf("no %q check in %v", name, results)
 	}
 
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"auth"}, "-mode=bad-setup"), quiet)
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"auth"}, "-mode=bad-setup"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := failed(results)[name]; err == nil || !strings.Contains(err.Error(), "not a JSON object") {
+	if err := failed(results)[name]; err == nil || !strings.Contains(err.Error(), "type object") {
 		t.Fatalf("bad setup form: got %v", err)
+	}
+	if err := failed(results)["auth.begin returns a form or a redirect"]; err == nil || !strings.Contains(err.Error(), "type object") {
+		t.Fatalf("bad login form: got %v", err)
 	}
 }
 
 func TestCatalogChecks(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"catalog"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"catalog"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// initialize, unknown method, six catalog checks, and two for shutdown.
-	if len(results) != 10 {
-		t.Fatalf("ran %d checks, want 10: %v", len(results), results)
+	// initialize, unknown method, five catalog checks, and two for shutdown.
+	if len(results) != 9 {
+		t.Fatalf("ran %d checks, want 9: %v", len(results), results)
 	}
 	if f := failed(results); len(f) > 0 {
 		t.Fatalf("checks failed: %v", f)
@@ -181,7 +284,7 @@ func TestCatalogChecks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.mode, func(t *testing.T) {
-			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"catalog"}, "-mode="+tt.mode), quiet)
+			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"catalog"}, "-mode="+tt.mode), Options{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +299,7 @@ func TestCatalogChecks(t *testing.T) {
 // it must search.
 func TestSourcelessCatalog(t *testing.T) {
 	dir := testutil.FakePluginWith(t, []string{"catalog"}, "-mode=catalog-sourceless")
-	results, err := Check(context.Background(), dir, quiet)
+	results, err := Check(context.Background(), dir, Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,9 +307,7 @@ func TestSourcelessCatalog(t *testing.T) {
 		t.Fatalf("checks failed without a config: %v", f)
 	}
 
-	Config = map[string]any{"source": "testdata"}
-	t.Cleanup(func() { Config = nil })
-	results, err = Check(context.Background(), dir, quiet)
+	results, err = Check(context.Background(), dir, Options{Config: map[string]any{"source": "testdata"}}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,38 +316,10 @@ func TestSourcelessCatalog(t *testing.T) {
 	}
 }
 
-// With a config, a catalog that ingests runs catalog.ingest before the
-// other catalog checks.
-func TestCatalogIngestCheck(t *testing.T) {
-	dir := testutil.FakePluginWith(t, []string{"catalog"})
-	t.Cleanup(func() { Config = nil })
-
-	Config = map[string]any{"source": "testdata"}
-	results, err := Check(context.Background(), dir, quiet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f := failed(results); len(f) > 0 {
-		t.Fatalf("checks failed: %v", f)
-	}
-	if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == catalogIngestName }) {
-		t.Fatal("the ingest check didn't run")
-	}
-
-	Config = map[string]any{"crash_ingest_at": 0.0}
-	results, err = Check(context.Background(), dir, quiet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed(results)[catalogIngestName] == nil {
-		t.Fatal("an ingest that crashed passed")
-	}
-}
-
 func TestSitesChecks(t *testing.T) {
 	callTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { callTimeout = 5 * time.Second })
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +340,7 @@ func TestSitesChecks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.mode+"/"+tt.check, func(t *testing.T) {
-			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}, "-mode="+tt.mode), quiet)
+			results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}, "-mode="+tt.mode), Options{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +349,7 @@ func TestSitesChecks(t *testing.T) {
 			}
 		})
 	}
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}, "-mode=sites-noisy"), quiet)
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"sites"}, "-mode=sites-noisy"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +359,8 @@ func TestSitesChecks(t *testing.T) {
 }
 
 func TestPullOnlyTargetChecks(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}), quiet)
+	// bad-list lists an item without a remote_id, which fails the list check if it runs.
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}, "-mode=bad-list"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,16 +368,15 @@ func TestPullOnlyTargetChecks(t *testing.T) {
 	for i, r := range results {
 		names[i] = r.Name
 	}
-	if !slices.Contains(names, "a pull target answers target.list and target.list_lorebooks") || !slices.Contains(names, checkGoneName) {
-		t.Fatalf("ran %v, want the list and gone checks", names)
+	if slices.Contains(names, checkListsName) || !slices.Contains(names, checkGoneName) {
+		t.Fatalf("ran %v, want the gone check and no list check", names)
 	}
 	if f := failed(results); len(f) > 0 {
 		t.Fatalf("checks failed: %v", f)
 	}
 
-	Config = map[string]any{"fail_get": "retryable"}
-	t.Cleanup(func() { Config = nil })
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}), quiet)
+	opts := Options{Config: map[string]any{"fail_get": "retryable"}}
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}), opts, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,24 +388,24 @@ func TestPullOnlyTargetChecks(t *testing.T) {
 const checkDeleteName = "a target that claims delete answers target.delete"
 
 func TestDeleteCheckFailsATargetWithoutTheMethod(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f := failed(results); len(f) > 0 {
 		t.Fatalf("checks failed: %v", f)
 	}
-	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}, "-mode=no-delete"), quiet)
+	results, err = Check(context.Background(), testutil.FakePluginWith(t, []string{"push", "pull"}, "-mode=no-delete"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := failed(results)[checkDeleteName]; got == nil || !strings.Contains(got.Error(), "-32601") {
+	if got := failed(results)[checkDeleteName]; !methodNotFound(got) {
 		t.Fatalf("a target claiming delete without target.delete: got %v, want a -32601 failure", got)
 	}
 }
 
 func TestGoneCheckSkipsGetLorebookWithoutStandaloneLorebooks(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"pull"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +415,7 @@ func TestGoneCheckSkipsGetLorebookWithoutStandaloneLorebooks(t *testing.T) {
 }
 
 func TestActionPluginPasses(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"action"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"action"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +428,7 @@ func TestActionPluginPasses(t *testing.T) {
 }
 
 func TestBadActionsFail(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"action"}, "-mode=bad-actions"), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"action"}, "-mode=bad-actions"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,14 +439,14 @@ func TestBadActionsFail(t *testing.T) {
 }
 
 func TestRecordsPluginPasses(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"records"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"records"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f := failed(results); len(f) > 0 {
 		t.Fatalf("checks failed: %v", f)
 	}
-	for _, name := range []string{checkRecordsListName, checkRecordsRoundTripName, checkRecordsGoneName} {
+	for _, name := range []string{checkRecordsListName, checkRecordsRoundTripName, checkRecordsGoneName, checkRecordsImportName} {
 		if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == name }) {
 			t.Errorf("no %q check in %v", name, results)
 		}
@@ -381,7 +454,7 @@ func TestRecordsPluginPasses(t *testing.T) {
 }
 
 func TestBadRecordsFail(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"records"}, "-mode=bad-records"), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"records"}, "-mode=bad-records"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,8 +463,18 @@ func TestBadRecordsFail(t *testing.T) {
 	}
 }
 
+func TestBadRecordsImportFails(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"records"}, "-mode=bad-records-import"), Options{}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(results)[checkRecordsImportName]; err == nil || !strings.Contains(err.Error(), "record id") {
+		t.Fatalf("got %v, want the bad record named", err)
+	}
+}
+
 func TestEnrichPluginPasses(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +487,7 @@ func TestEnrichPluginPasses(t *testing.T) {
 }
 
 func TestBadEnrichFails(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}, "-mode=bad-enrich"), quiet)
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}, "-mode=bad-enrich"), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,10 +497,9 @@ func TestBadEnrichFails(t *testing.T) {
 }
 
 func TestAIPluginAnswersItsServices(t *testing.T) {
-	t.Cleanup(func() { Config = nil })
-	for services, wantPass := range map[string]bool{"ai.chat": true, "ai.embed": false} {
-		Config = map[string]any{"services": []any{services}}
-		results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"ai"}), quiet)
+	for services, wantPass := range map[string]bool{"ai.chat": true, "ai.embed": true, "ai.decide": true} {
+		opts := Options{Config: map[string]any{"services": []any{services}}}
+		results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"ai"}), opts, quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,17 +513,26 @@ func TestAIPluginAnswersItsServices(t *testing.T) {
 	}
 }
 
+func TestAIPluginWithAnEmptyDecisionFails(t *testing.T) {
+	opts := Options{Config: map[string]any{"services": []any{"ai.decide"}}}
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"ai"}, "-mode=bad-decide"), opts, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(results)[checkServicesName]; err == nil || !strings.Contains(err.Error(), "has no answer") {
+		t.Fatalf("got %v, want the unanswered question named", err)
+	}
+}
+
 // provide makes the fake an ai.chat provider that streams from the check's
 // model server.
-func provide(t *testing.T) {
-	Provider = testutil.FakePluginWith(t, []string{"ai"})
-	ProviderConfig = `{"services": ["ai.chat"], "base_url": "${INNKEEPER_FAKE_AI_URL}"}`
-	t.Cleanup(func() { Provider, ProviderConfig = "", "" })
+func provide(t *testing.T) Options {
+	return Options{Provider: testutil.FakePluginWith(t, []string{"ai"}),
+		ProviderConfig: `{"services": ["ai.chat"], "base_url": "${INNKEEPER_FAKE_AI_URL}"}`}
 }
 
 func TestConsumerCallsAProviderThroughTheBroker(t *testing.T) {
-	provide(t)
-	results, err := Check(context.Background(), testutil.FakeConsumer(t), quiet)
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"action"}), provide(t), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,9 +546,44 @@ func TestConsumerCallsAProviderThroughTheBroker(t *testing.T) {
 	}
 }
 
+func TestConsumerCallsAProviderFromEachDrivenCapability(t *testing.T) {
+	opts := provide(t)
+	for _, capability := range []string{"mcp", "import", "records", "settings"} {
+		t.Run(capability, func(t *testing.T) {
+			results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{capability}), opts, quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := failed(results); len(f) > 0 {
+				t.Fatalf("checks failed: %v", f)
+			}
+		})
+	}
+}
+
+func TestPlainConsumerGainsNoDeltasOrToolsChecks(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"action"}, "-mode=plain-chat"), provide(t), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(results); len(f) > 0 {
+		t.Fatalf("checks failed: %v", f)
+	}
+	for _, name := range []string{checkDeltasName, checkToolsName} {
+		if slices.ContainsFunc(results, func(r Result) bool { return r.Name == name }) {
+			t.Errorf("check %q ran for a consumer that neither streams nor offers tools", name)
+		}
+	}
+}
+
+func TestStreamingConsumerNeedsTwoDeltas(t *testing.T) {
+	if deltasErr(1) == nil || deltasErr(0) == nil || deltasErr(2) != nil {
+		t.Fatal("want fewer than 2 deltas to fail and 2 to pass")
+	}
+}
+
 func TestConsumerThatDropsTheToolCallFails(t *testing.T) {
-	provide(t)
-	results, err := Check(context.Background(), testutil.FakeConsumer(t, "-mode=drop-tool-call"), quiet)
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"action"}, "-mode=drop-tool-call"), provide(t), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,13 +593,137 @@ func TestConsumerThatDropsTheToolCallFails(t *testing.T) {
 	}
 }
 
+func TestPanelOnlyConsumerIsCheckedOnlyForStartingBehindTheBroker(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"ui"}), provide(t), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(results); len(f) > 0 {
+		t.Fatalf("checks failed: %v", f)
+	}
+	if !slices.ContainsFunc(results, func(r Result) bool { return r.Name == checkProviderName }) {
+		t.Errorf("check %q didn't run", checkProviderName)
+	}
+	for _, name := range []string{checkReplyName, checkDeltasName, checkToolsName, checkCancelName} {
+		if slices.ContainsFunc(results, func(r Result) bool { return r.Name == name }) {
+			t.Errorf("check %q ran for a consumer with no calls to drive", name)
+		}
+	}
+}
+
+func TestConsumerWithNoDrivenCapabilityAndNoPanelStillFails(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"codec"}), provide(t), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(results)[checkCancelName]; err == nil {
+		t.Fatalf("got %v, want %q to fail", results, checkCancelName)
+	}
+}
+
 func TestUsesWithoutAProviderFails(t *testing.T) {
-	results, err := Check(context.Background(), testutil.FakeConsumer(t), quiet)
+	results, err := Check(context.Background(), testutil.FakeConsumer(t, []string{"action"}), Options{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = failed(results)[checkProviderName]
 	if err == nil || !strings.Contains(err.Error(), "INNKEEPER_PROVIDER_PLUGIN") {
 		t.Fatalf("got %v, want INNKEEPER_PROVIDER_PLUGIN named", err)
+	}
+}
+
+func TestModelServerEmbeds(t *testing.T) {
+	s := newModelServer()
+	defer s.Close()
+	tests := []struct {
+		name, body string
+		status     int
+		want       [][]float32
+	}{
+		{"list", `{"model": "contract", "input": ["a", "bc"]}`, 200, [][]float32{{1, 1}, {2, 1}}},
+		{"string", `{"model": "contract", "input": "abc"}`, 200, [][]float32{{3, 1}}},
+		{"malformed", `{`, 400, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := http.Post(s.URL+"/v1/embeddings", "application/json", strings.NewReader(tt.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tt.status {
+				t.Fatalf("status %d, want %d", resp.StatusCode, tt.status)
+			}
+			if tt.want == nil {
+				return
+			}
+			var out struct {
+				Data []struct {
+					Index     int       `json:"index"`
+					Embedding []float32 `json:"embedding"`
+				} `json:"data"`
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+			if out.Model != "contract" || len(out.Data) != len(tt.want) {
+				t.Fatalf("reply %+v, want %v", out, tt.want)
+			}
+			for i, d := range out.Data {
+				if d.Index != i || !slices.Equal(d.Embedding, tt.want[i]) {
+					t.Errorf("data[%d] = %+v, want index %d vector %v", i, d, i, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestEnrichPluginAnswersVectorQuery(t *testing.T) {
+	opts := Options{Config: map[string]any{"services": []any{"vector.query"}}}
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}), opts, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(results, func(r Result) bool { return r.Name == checkServicesName })
+	if i < 0 || results[i].Err != nil {
+		t.Fatalf("got %v, want a passing services check", results)
+	}
+}
+
+func TestEnrichPluginWithoutServicesGainsNoServicesCheck(t *testing.T) {
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}), Options{}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(results, func(r Result) bool { return r.Name == checkServicesName }) {
+		t.Errorf("services check ran for a plugin with no services: %v", results)
+	}
+}
+
+func TestBadVectorQueryFails(t *testing.T) {
+	opts := Options{Config: map[string]any{"services": []any{"vector.query"}}}
+	results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"enrich"}, "-mode=bad-vector"), opts, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(results)[checkServicesName]; err == nil || !strings.Contains(err.Error(), protocol.MethodVectorQuery) {
+		t.Fatalf("got %v, want vector.query named", err)
+	}
+}
+
+func TestCheckUIRequiresMethodNotFoundForUnknownMethods(t *testing.T) {
+	check := func(args ...string) error {
+		results, err := Check(context.Background(), testutil.FakePluginWith(t, []string{"ui"}, args...), Options{}, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return failed(results)[checkUIName]
+	}
+	if err := check(); err != nil {
+		t.Fatalf("well-behaved ui plugin failed: %v", err)
+	}
+	if err := check("-mode=ui-accepts-all"); err == nil || !strings.Contains(err.Error(), "-32601") {
+		t.Fatalf("got %v, want a -32601 failure", err)
 	}
 }

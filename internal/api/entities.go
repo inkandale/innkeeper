@@ -41,17 +41,19 @@ func toRevision(r library.Revision, full bool) revisionOut {
 }
 
 type entityOut struct {
-	ID          int64               `json:"id"`
-	Slug        string              `json:"slug"`
-	Provenance  string              `json:"provenance"`
-	ArchivedAt  *time.Time          `json:"archived_at,omitempty"`
-	CreatedAt   time.Time           `json:"created_at"`
-	Revision    revisionOut         `json:"revision" doc:"The head revision"`
-	Lorebooks   []int64             `json:"lorebooks,omitempty" doc:"Cards only: IDs of linked lorebooks"`
-	Collections []int64             `json:"collections,omitempty" doc:"Cards only: IDs of the collections it's in"`
-	Cards       []int64             `json:"cards,omitempty" doc:"Lorebooks only: IDs of linked cards"`
-	VariantOf   *library.EntityRef  `json:"variant_of,omitempty" doc:"The card or lorebook this is a variant of. Absent for none."`
-	Variants    []library.EntityRef `json:"variants" doc:"Its direct variants, oldest first"`
+	ID             int64               `json:"id"`
+	LibraryID      int64               `json:"library_id" doc:"The library it belongs to"`
+	Slug           string              `json:"slug"`
+	Provenance     string              `json:"provenance"`
+	ArchivedAt     *time.Time          `json:"archived_at,omitempty"`
+	ArchivedReason string              `json:"archived_reason,omitempty" pattern:"^(duplicate|rule:[1-9][0-9]*)$" doc:"Why the hide job archived it: duplicate, or rule:<id> for an archive rule."`
+	CreatedAt      time.Time           `json:"created_at"`
+	Revision       revisionOut         `json:"revision" doc:"The head revision"`
+	Lorebooks      []int64             `json:"lorebooks,omitempty" doc:"Cards only: IDs of linked lorebooks"`
+	Collections    []int64             `json:"collections,omitempty" doc:"Cards only: IDs of the collections it's in"`
+	Cards          []int64             `json:"cards,omitempty" doc:"Lorebooks only: IDs of linked cards"`
+	VariantOf      *library.EntityRef  `json:"variant_of,omitempty" doc:"The card or lorebook this is a variant of. Absent for none."`
+	Variants       []library.EntityRef `json:"variants" doc:"Its direct variants, oldest first"`
 }
 
 type entityResp struct{ Body entityOut }
@@ -63,6 +65,7 @@ type createEntityIn struct {
 		Avatar  string          `json:"avatar,omitempty" doc:"sha256 of an uploaded blob"`
 		Message string          `json:"message,omitempty"`
 		Source  string          `json:"source,omitempty" enum:"ui,mcp" default:"ui"`
+		Library int64           `json:"library,omitempty" doc:"The library to create it in; default 1"`
 	}
 }
 
@@ -120,7 +123,8 @@ type archiveIn struct {
 type forkIn struct {
 	ID   int64 `path:"id"`
 	Body struct {
-		Source string `json:"source,omitempty" enum:"ui,mcp" default:"ui"`
+		Source  string `json:"source,omitempty" enum:"ui,mcp" default:"ui"`
+		Library int64  `json:"library,omitempty" doc:"The library to create it in; default the original's"`
 	}
 }
 
@@ -130,6 +134,15 @@ type variantOfIn struct {
 		ID int64 `json:"id" doc:"The card or lorebook, of the same kind, that this is a variant of"`
 	}
 }
+
+type moveIn struct {
+	Body struct {
+		IDs     []int64 `json:"ids" doc:"The cards or lorebooks to move. Their variants come along."`
+		Library int64   `json:"library" doc:"The library to move them to"`
+	}
+}
+
+type moveOut struct{ Body library.MoveResult }
 
 type sourcesOut struct{ Body []library.Source }
 
@@ -150,12 +163,14 @@ type removeSourceIn struct {
 	SourceID int64 `path:"source_id"`
 }
 
-type similarIn struct {
+type hashMatchIn struct {
 	ID          int64 `path:"id"`
-	MaxDistance int   `query:"max_distance" default:"8" minimum:"0" maximum:"32" doc:"Most differing hash bits to count as similar"`
+	MaxDistance int   `query:"max_distance" default:"8" minimum:"0" maximum:"8" doc:"Most differing hash bits to count as a match"`
 }
 
 type matchesOut struct{ Body []library.Match }
+
+type hashMatchesOut struct{ Body []library.HashMatch }
 
 type linkIn struct {
 	ID         int64 `path:"id"`
@@ -186,7 +201,7 @@ func (s *Server) entity(ctx context.Context, ents *library.Entities, id int64) (
 	if err != nil {
 		return nil, s.fail(err)
 	}
-	out := &entityResp{Body: entityOut{ID: e.ID, Slug: e.Slug, Provenance: e.Provenance, ArchivedAt: e.ArchivedAt,
+	out := &entityResp{Body: entityOut{ID: e.ID, LibraryID: e.LibraryID, Slug: e.Slug, Provenance: e.Provenance, ArchivedAt: e.ArchivedAt, ArchivedReason: e.ArchivedReason,
 		CreatedAt: e.CreatedAt, Revision: toRevision(rev, true)}}
 	if ents.Kind() == library.Card {
 		if out.Body.Lorebooks, err = s.Lib.CardLorebooks(ctx, id); err != nil {
@@ -224,6 +239,10 @@ func (s *Server) revisionOf(ctx context.Context, ents *library.Entities, id, rev
 	return r, nil
 }
 
+// maxEntityBytes caps a card or lorebook body. Imported lorebooks can pass
+// huma's 1 MB default, and the owner must still be able to edit them.
+const maxEntityBytes = library.MaxBlobBytes
+
 // entityRoutes registers the routes cards and lorebooks share, under
 // /<plural>.
 func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
@@ -233,15 +252,18 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 	item := base + "/{id}"
 
 	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "create-" + singular, Method: http.MethodPost, Path: base,
-		Summary: "Create a " + singular, Tags: tags, DefaultStatus: http.StatusCreated},
+		Summary: "Create a " + singular, Tags: tags, DefaultStatus: http.StatusCreated, MaxBodyBytes: maxEntityBytes},
 		func(ctx context.Context, in *createEntityIn) (*entityResp, error) {
+			lib, err := s.checkLibrary(ctx, in.Body.Library)
+			if err != nil {
+				return nil, err
+			}
 			e := library.Edit{Data: in.Body.Data, AvatarBlob: in.Body.Avatar, Message: in.Body.Message, Source: in.Body.Source}
 			var ent library.Entity
-			var err error
 			if in.Body.Slug != "" {
-				ent, _, err = ents.Create(ctx, in.Body.Slug, "api", e)
+				ent, _, err = ents.Create(ctx, lib, in.Body.Slug, "api", e)
 			} else {
-				ent, _, err = ents.CreateFromName(ctx, library.DataName(in.Body.Data), "api", e)
+				ent, _, err = ents.CreateFromName(ctx, lib, library.DataName(in.Body.Data), "api", e)
 			}
 			if err != nil {
 				return nil, s.fail(err)
@@ -256,7 +278,8 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 		})
 
 	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "update-" + singular, Method: http.MethodPut, Path: item,
-		Summary: "Edit a " + singular, Description: "Adds a revision on top of base_revision_id.", Tags: tags},
+		Summary: "Edit a " + singular, Description: "Adds a revision on top of base_revision_id.", Tags: tags,
+		MaxBodyBytes: maxEntityBytes},
 		func(ctx context.Context, in *updateEntityIn) (*entityResp, error) {
 			if _, err := ents.Get(ctx, in.ID); err != nil {
 				return nil, s.fail(err)
@@ -280,6 +303,11 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 			if _, err := ents.Update(ctx, in.ID, base.ID, e); err != nil {
 				return nil, s.fail(err)
 			}
+			// The owner's edit settles any update waiting from the entity's sites.
+			if err := s.Targets.AcknowledgeSourceUpdates(ctx, k, in.ID); err != nil {
+				return nil, s.fail(err)
+			}
+			s.cardChanged(ctx, k, in.ID)
 			return s.entity(ctx, ents, in.ID)
 		})
 
@@ -356,6 +384,11 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 			if _, err := ents.Update(ctx, in.ID, in.Body.BaseRevisionID, e); err != nil {
 				return nil, s.fail(err)
 			}
+			// The owner's edit settles any update waiting from the entity's sites.
+			if err := s.Targets.AcknowledgeSourceUpdates(ctx, k, in.ID); err != nil {
+				return nil, s.fail(err)
+			}
+			s.cardChanged(ctx, k, in.ID)
 			return s.entity(ctx, ents, in.ID)
 		})
 
@@ -410,15 +443,30 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 			if in.Body.Unpublish && !in.Body.Archived {
 				return nil, huma.Error422UnprocessableEntity("unpublish only goes with archived: true")
 			}
-			return nil, s.fail(bulk.SetArchived(ctx, s.Lib, s.Targets, k, in.ID, in.Body.Archived, in.Body.Unpublish))
+			if err := bulk.SetArchived(ctx, s.Lib, s.Targets, k, in.ID, in.Body.Archived, in.Body.Unpublish); err != nil {
+				return nil, s.fail(err)
+			}
+			if !in.Body.Archived {
+				s.cardChanged(ctx, k, in.ID)
+			}
+			return nil, nil
 		})
 
 	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "fork-" + singular, Method: http.MethodPost,
 		Path: item + "/variants", Summary: "Make a variant of a " + singular,
 		Description: "Copies the head revision, and a card's collections and lorebook links, into a new " + singular +
-			" that is a variant of this one. Sources and bindings aren't copied.", Tags: tags, DefaultStatus: http.StatusCreated},
+			" that is a variant of this one. Sources and bindings aren't copied; the new one gets a source of kind " + library.ForkSourceKind +
+			" whose ref is this one's ID. Forked into another library, it isn't a variant and gets no collections.",
+		Tags: tags, DefaultStatus: http.StatusCreated},
 		func(ctx context.Context, in *forkIn) (*entityResp, error) {
-			v, err := ents.Fork(ctx, in.ID, in.Body.Source)
+			lib := in.Body.Library
+			if lib != 0 {
+				var err error
+				if lib, err = s.checkLibrary(ctx, lib); err != nil {
+					return nil, err
+				}
+			}
+			v, err := ents.Fork(ctx, in.ID, lib, in.Body.Source)
 			if err != nil {
 				return nil, s.fail(err)
 			}
@@ -427,9 +475,58 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 
 	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "set-" + singular + "-variant-of", Method: http.MethodPut,
 		Path: item + "/variant_of", Summary: "Make a " + singular + " a variant of another",
-		Description: "Makes no revision. A link that would make it its own ancestor returns 409.", Tags: tags, DefaultStatus: http.StatusNoContent},
+		Description: "Makes no revision. A link that would make it its own ancestor returns 409; one to another library, 400.", Tags: tags, DefaultStatus: http.StatusNoContent},
 		func(ctx context.Context, in *variantOfIn) (*struct{}, error) {
 			return nil, s.fail(ents.SetVariantOf(ctx, in.ID, &in.Body.ID))
+		})
+
+	moveDesc := "Moves the " + k.Plural + " ids, with every variant below them, to library. A moved " + singular +
+		" whose parent stays behind stops being its variant, and cards leave their collections. Lorebook links and app bindings stay."
+	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "preview-move-" + k.Plural, Method: http.MethodPost,
+		Path: base + "/move/preview", Summary: "Preview moving " + k.Plural + " to another library",
+		Description: "What a move would change, changing nothing. " + moveDesc, Tags: tags},
+		func(ctx context.Context, in *moveIn) (*moveOut, error) {
+			if len(in.Body.IDs) == 0 {
+				return nil, huma.Error400BadRequest("ids is empty")
+			}
+			res, err := ents.PreviewMove(ctx, in.Body.IDs, in.Body.Library)
+			if err != nil {
+				return nil, s.fail(err)
+			}
+			return &moveOut{Body: res}, nil
+		})
+
+	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "move-" + k.Plural, Method: http.MethodPost,
+		Path: base + "/move", Summary: "Move " + k.Plural + " to another library", Description: moveDesc, Tags: tags},
+		func(ctx context.Context, in *moveIn) (*moveOut, error) {
+			if len(in.Body.IDs) == 0 {
+				return nil, huma.Error400BadRequest("ids is empty")
+			}
+			res, err := ents.Move(ctx, in.Body.IDs, in.Body.Library)
+			if err != nil {
+				return nil, s.fail(err)
+			}
+			// The hide job only hides cards. The move has committed, so a failure is only logged.
+			if ents.Kind() == library.Card && len(res.Moved) > 0 {
+				if err := s.recheckHide(ctx, append(res.FromLibraries, in.Body.Library)); err != nil {
+					s.Log.Warn("after moving "+k.Plural, "err", err)
+				}
+			}
+			return &moveOut{Body: res}, nil
+		})
+
+	huma.Register(api, huma.Operation{OperationID: "list-" + singular + "-in-other-libraries", Method: http.MethodGet,
+		Path: item + "/in-other-libraries", Summary: "Find a " + singular + " in other libraries",
+		Description: "Up to 50 " + k.Plural + " in other libraries with the same content, near-identical text, or a similar avatar; closest first.", Tags: tags},
+		func(ctx context.Context, in *hashMatchIn) (*hashMatchesOut, error) {
+			if _, err := ents.Get(ctx, in.ID); err != nil {
+				return nil, s.fail(err)
+			}
+			m, err := ents.InOtherLibraries(ctx, in.ID, in.MaxDistance)
+			if err != nil {
+				return nil, s.fail(err)
+			}
+			return &hashMatchesOut{Body: orEmpty(m)}, nil
 		})
 
 	huma.Register(api, huma.Operation{Metadata: needs(tier.Write), OperationID: "unset-" + singular + "-variant-of", Method: http.MethodDelete,
@@ -443,13 +540,13 @@ func (s *Server) entityRoutes(api huma.API, k *library.Kind, tag string) {
 // cardRoutes registers the routes only cards have.
 func (s *Server) cardRoutes(api huma.API) {
 	tags := []string{"Cards"}
-	huma.Register(api, huma.Operation{OperationID: "list-similar-cards", Method: http.MethodGet, Path: "/cards/{id}/similar",
+	huma.Register(api, huma.Operation{OperationID: "list-duplicate-cards", Method: http.MethodGet, Path: "/cards/{id}/duplicates",
 		Summary: "Find likely duplicates", Description: "Same content, near-identical text, or a similar avatar; closest first.", Tags: tags},
-		func(ctx context.Context, in *similarIn) (*matchesOut, error) {
+		func(ctx context.Context, in *hashMatchIn) (*matchesOut, error) {
 			if _, err := s.Lib.Cards.Get(ctx, in.ID); err != nil {
 				return nil, s.fail(err)
 			}
-			m, err := s.Lib.SimilarCards(ctx, in.ID, in.MaxDistance)
+			m, err := s.Lib.DuplicateCards(ctx, in.ID, in.MaxDistance)
 			if err != nil {
 				return nil, s.fail(err)
 			}
@@ -483,4 +580,15 @@ func (s *Server) cardRoutes(api huma.API) {
 			return &exportOut{ContentDisposition: fmt.Sprintf(`attachment; filename="%s"`, f.Name),
 				ContentType: exportType(f.Type), NoSniff: "nosniff", CSP: "sandbox", Body: f.Body}, nil
 		})
+}
+
+// cardChanged queues enrich runs for a card an edit or a restore changed.
+// A failure is only logged: the hourly sweep catches the card.
+func (s *Server) cardChanged(ctx context.Context, k *library.Kind, id int64) {
+	if k != library.Card {
+		return
+	}
+	if err := s.libSettings().EnqueueEnrichOnChange(ctx, s.Queue, []int64{id}); err != nil {
+		s.Log.Error("queue enrich on change", "card", id, "err", err)
+	}
 }

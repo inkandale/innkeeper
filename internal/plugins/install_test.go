@@ -6,13 +6,16 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inkandale/innkeeper/internal/testdb"
 	"github.com/inkandale/innkeeper/internal/testutil"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 func folders(t *testing.T, dir string) []string {
@@ -181,7 +184,7 @@ func TestUninstallKeepsInstances(t *testing.T) {
 	if err := reg.Install(ctx, "local", "good", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "good", Name: "Good"})
+	id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "good", Name: new("Good")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,5 +223,85 @@ func TestUninstallKeepsInstances(t *testing.T) {
 	}
 	if err := reg.Uninstall(ctx, "never"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("uninstall unknown: %v", err)
+	}
+}
+
+func TestUninstallRemovesAPluginThatDidntLoad(t *testing.T) {
+	ctx := context.Background()
+	dirs := Dirs{Installed: t.TempDir()}
+	// No install row and a manifest that doesn't load, as when a plugin's code outlived its row.
+	writeManifest(t, filepath.Join(dirs.Installed, "stale", "official@0.1.0"), "name = \"stale\"\n")
+	if err := os.Symlink("official@0.1.0", filepath.Join(dirs.Installed, "stale", "current")); err != nil {
+		t.Fatal(err)
+	}
+	reg := openWith(t, testdb.New(t), dirs)
+	if reg.Unloaded()["stale"].Error == "" {
+		t.Fatalf("unloaded = %v, want stale's error", reg.Unloaded())
+	}
+
+	if err := reg.Uninstall(ctx, "stale"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dirs.Installed, "stale")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("folder still there: %v", err)
+	}
+	if _, ok := reg.Unloaded()["stale"]; ok {
+		t.Fatal("still listed as unloaded")
+	}
+}
+
+func TestInstallRefusesANewerProtocolBeforeDownloading(t *testing.T) {
+	ctx := context.Background()
+	reg, _ := openRegistry(t, testdb.New(t))
+	// The wrong hash fails any download as ErrSource, so ErrInvalid shows the check came first.
+	src := testutil.PluginSource(t, testutil.PluginRelease{Name: "next", Version: "1.0.0", ProtocolVersion: "1.99", SHA256: "00"})
+	if err := reg.AddSource(ctx, PluginSource{ID: "local", URL: src}); err != nil {
+		t.Fatal(err)
+	}
+	err := reg.Install(ctx, "local", "next", "1.0.0")
+	var newer *protocol.NewerProtocolError
+	if !errors.Is(err, ErrInvalid) || !errors.As(err, &newer) || newer.Needs != "1.99" {
+		t.Fatalf("install = %v; want ErrInvalid needing protocol 1.99", err)
+	}
+}
+
+func TestInstallRefusesATarballWhoseProtocolVersionDiffers(t *testing.T) {
+	ctx := context.Background()
+	reg, _ := openRegistry(t, testdb.New(t))
+	current := fmt.Sprintf("%d.%d", protocol.Version, protocol.Minor)
+	src := testutil.PluginSource(t,
+		testutil.PluginRelease{Name: "same", Version: "1.0.0", ProtocolVersion: current},
+		testutil.PluginRelease{Name: "differs", Version: "1.0.0", ManifestProtocolVersion: current})
+	if err := reg.AddSource(ctx, PluginSource{ID: "local", URL: src}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Install(ctx, "local", "same", "1.0.0"); err != nil {
+		t.Fatalf("matching protocol_version: %v", err)
+	}
+	if err := reg.Install(ctx, "local", "differs", "1.0.0"); !errors.Is(err, ErrSource) || !strings.Contains(err.Error(), "protocol_version") {
+		t.Fatalf("install = %v; want ErrSource naming protocol_version", err)
+	}
+}
+
+// A config restore onto a new host brings back install rows without the
+// plugins' folders; RestoreInstalls downloads them again.
+func TestRestoreInstallsDownloadsMissingPlugins(t *testing.T) {
+	ctx := context.Background()
+	reg, dirs := openRegistry(t, testdb.New(t))
+	src := testutil.PluginSource(t, testutil.PluginRelease{Name: "good", Version: "1.0.0"})
+	if err := reg.AddSource(ctx, PluginSource{ID: "local", URL: src}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Install(ctx, "local", "good", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dirs.Installed, "good")); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RestoreInstalls(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m := reg.Manifests()["good"]; m == nil || m.Version != "1.0.0" {
+		t.Fatalf("after restore: %+v", m)
 	}
 }

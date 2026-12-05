@@ -20,9 +20,11 @@ import (
 	"github.com/inkandale/innkeeper/internal/blobstore"
 	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
+	"github.com/inkandale/innkeeper/internal/maintenance"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/secrets"
+	"github.com/inkandale/innkeeper/internal/services"
 	"github.com/inkandale/innkeeper/internal/targets"
 	"github.com/inkandale/innkeeper/internal/testdb"
 	"github.com/inkandale/innkeeper/internal/testutil"
@@ -63,19 +65,22 @@ func newEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vault := &protocol.Manifest{Name: "vault", Version: "1.0.0", Protocol: protocol.Version,
-		Command: []string{"./vault"}, Capabilities: []string{"push"}, Secrets: []string{"api_key"}}
+	vault := &protocol.Manifest{Name: "vault", Title: "Key Vault", Version: "1.0.0", Protocol: protocol.Version,
+		Command: []string{"./vault"}, Capabilities: []string{"push"}, Secrets: []string{"api_key"}, MultipleInstances: true}
 	// target is the fake plugin as a target app only.
 	target := *fake
 	target.Name, target.Capabilities = "target", []string{"push", "pull"}
 	target.Command = []string{fake.Command[0], "-caps=push,pull", "-name=target"}
 	manifests := map[string]*protocol.Manifest{"fake": fake, "vault": vault, "target": &target}
 	reg := plugins.New(pool, manifests, store, box)
-	mgr := pluginhost.NewManager(NoCore, time.Minute, quiet)
+	runs := pluginhost.NewRuns(quiet)
+	broker := &services.Broker{Registry: reg, Runs: runs}
+	mgr := pluginhost.NewManager(broker.Handle(runs.Handle), time.Minute, quiet)
+	broker.Plugins = mgr
 	t.Cleanup(mgr.Close)
 	lib := library.New(pool, store)
-	e := &testEnv{t: t, pool: pool, manifests: manifests, s: &Server{Lib: lib, Queue: jobs.New(pool), Registry: reg, Auth: auth.New(pool),
-		Targets: targets.New(pool, lib, reg, mgr, quiet), Plugins: mgr, Log: quiet}}
+	e := &testEnv{t: t, pool: pool, manifests: manifests, s: &Server{Lib: lib, Queue: jobs.New(pool), Maintenance: maintenance.New(pool, lib), Registry: reg, Auth: auth.New(pool),
+		Targets: targets.New(pool, lib, reg, mgr, quiet), Plugins: mgr, Runs: runs, Log: quiet}}
 	// Keeps tests offline: the default source is on GitHub.
 	if _, err := pool.Exec(ctx, `DELETE FROM plugin_source`); err != nil {
 		t.Fatal(err)
@@ -86,10 +91,10 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	owner := "owner"
-	if e.loginID, err = reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: "Login", OwnerSubject: &owner}); err != nil {
+	if e.loginID, err = reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: new("Login"), OwnerSubject: &owner}); err != nil {
 		t.Fatal(err)
 	}
-	if e.importID, err = reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: "Importer"}); err != nil {
+	if e.importID, err = reg.CreateInstance(ctx, plugins.NewInstance{Plugin: "fake", Name: new("Importer")}); err != nil {
 		t.Fatal(err)
 	}
 	return e

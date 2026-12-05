@@ -25,7 +25,7 @@ func setup(t *testing.T, handlers func(*library.Library) map[string]jobs.Handler
 	lib := library.New(pool, &blobstore.Store{Name: "library", Root: t.TempDir()})
 	var ids []int64
 	for _, slug := range slugs {
-		c, _, err := lib.Cards.Create(ctx, slug, "upload", library.Edit{Data: []byte(`{"name": "x"}`), Source: "ui"})
+		c, _, err := lib.Cards.Create(ctx, library.DefaultLibrary, slug, "upload", library.Edit{Data: []byte(`{"name": "x"}`), Source: "ui"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +69,9 @@ func TestArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, q, parent.ID)
+	if children, err := q.ChildrenFor(ctx, []int64{parent.ID}); err != nil || children[parent.ID].CardsChanged != 2 {
+		t.Fatalf("children = %+v, %v; want 2 cards changed", children, err)
+	}
 	for _, id := range ids {
 		if c, _ := lib.Cards.Get(ctx, id); c.ArchivedAt == nil {
 			t.Errorf("card %d not archived", id)
@@ -86,7 +89,7 @@ func TestTagAndCollect(t *testing.T) {
 		library.Edit{Data: []byte(`{"name": "x", "tags": ["old", "keep"]}`), Source: "ui"}); err != nil {
 		t.Fatal(err)
 	}
-	col, err := lib.CreateCollection(ctx, "Fantasy", "")
+	col, err := lib.CreateCollection(ctx, library.DefaultLibrary, "Fantasy", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +99,9 @@ func TestTagAndCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, q, p.ID)
+	if children, err := q.ChildrenFor(ctx, []int64{p.ID}); err != nil || children[p.ID].CardsChanged != 2 {
+		t.Fatalf("tag children = %+v, %v; want 2 cards changed", children, err)
+	}
 	for i, want := range [][]string{{"keep", "new"}, {"new"}} {
 		c, err := lib.Cards.Get(ctx, ids[i])
 		if err != nil {
@@ -116,6 +122,9 @@ func TestTagAndCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, q, p.ID)
+	if children, err := q.ChildrenFor(ctx, []int64{p.ID}); err != nil || children[p.ID].CardsChanged != 2 {
+		t.Fatalf("collect children = %+v, %v; want 2 cards changed", children, err)
+	}
 	for _, id := range ids {
 		if got, _ := lib.CardCollections(ctx, id); !slices.Equal(got, []int64{col.ID}) {
 			t.Fatalf("card %d collections = %v", id, got)
@@ -140,7 +149,7 @@ func TestArchiveLorebooks(t *testing.T) {
 	})
 	var ids []int64
 	for _, slug := range []string{"a", "b"} {
-		l, _, err := lib.Lorebooks.Create(ctx, slug, "upload", library.Edit{Data: []byte(`{"name": "x", "entries": []}`), Source: "ui"})
+		l, _, err := lib.Lorebooks.Create(ctx, library.DefaultLibrary, slug, "upload", library.Edit{Data: []byte(`{"name": "x", "entries": []}`), Source: "ui"})
 		if err != nil {
 			t.Fatal(err)
 		}

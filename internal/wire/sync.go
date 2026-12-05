@@ -51,6 +51,9 @@ type Binding struct {
 	Push bool `json:"push"`
 	// Paused means checks skip the binding, as when the owner ignores a source's changes.
 	Paused bool `json:"paused"`
+	// Imported marks the binding an import keeps for the item it came from;
+	// its updates arrive with the next import instead of a check.
+	Imported bool `json:"imported"`
 	// CheckFailures counts a followed source's checks that failed in a row;
 	// CheckError is the last one's error.
 	CheckFailures int        `json:"check_failures"`
@@ -101,6 +104,9 @@ type BulkPreview struct {
 	CantCheck int `json:"cant_check"`
 	// Drifted were changed in the app; the push overwrites those changes.
 	Drifted int `json:"drifted"`
+	// Blocked are cards a block rule keeps off the app; the push skips them,
+	// and the other counts leave them out.
+	Blocked int `json:"blocked"`
 	// Confirm identifies this preview. A push that sends it is refused if a
 	// new preview would differ, and replaces only the app copies it counted.
 	Confirm string `json:"confirm"`

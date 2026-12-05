@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/inkandale/innkeeper/internal/db"
 	"github.com/inkandale/innkeeper/protocol"
@@ -98,6 +97,33 @@ func (r *Registry) Installs(ctx context.Context) (map[string]Installed, error) {
 		out[in.Name] = in
 	}
 	return out, nil
+}
+
+// RestoreInstalls installs again each recorded plugin whose version isn't
+// current on disk, as after a config restore onto another host, then
+// provisions plugin databases. One plugin failing doesn't stop the rest.
+func (r *Registry) RestoreInstalls(ctx context.Context) error {
+	if err := r.Sync(ctx); err != nil {
+		return err
+	}
+	installs, err := r.Installs(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for name, in := range installs {
+		current, _ := os.Readlink(filepath.Join(r.dirs.Installed, name, "current"))
+		if current == in.Source+"@"+in.Version {
+			continue
+		}
+		if err := r.Install(ctx, in.Source, name, in.Version); err != nil {
+			errs = append(errs, fmt.Errorf("reinstall %s %s: %w", name, in.Version, err))
+		}
+	}
+	if err := r.ProvisionDatabases(ctx, r.dbURL); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // Install installs version of plugin name from source and makes it current.
@@ -185,9 +211,8 @@ func (r *Registry) download(ctx context.Context, srcURL, name, version, base, fo
 		return "", fmt.Errorf("%w: %s %s is not in %s", ErrInvalid, name, version, index.Redacted())
 	}
 	e := entries[i]
-	if e.Protocol != protocol.Version {
-		return "", fmt.Errorf("%w: %s %s speaks protocol %d; this Innkeeper speaks %d",
-			ErrInvalid, name, version, e.Protocol, protocol.Version)
+	if err := e.CheckProtocol(); err != nil {
+		return "", fmt.Errorf("%w: %s %s %w", ErrInvalid, name, version, err)
 	}
 	j := slices.IndexFunc(e.Artifacts, func(a Artifact) bool { return a.OS == runtime.GOOS && a.Arch == runtime.GOARCH })
 	if j < 0 {
@@ -223,8 +248,9 @@ func (r *Registry) download(ctx context.Context, srcURL, name, version, base, fo
 	if err != nil {
 		return "", fmt.Errorf("%w: %s: %v", ErrSource, u.Redacted(), err)
 	}
-	if m.Name != name || m.Version != version || m.Protocol != protocol.Version {
-		return "", fmt.Errorf("%w: %s holds %s %s protocol %d, not what the index lists", ErrSource, u.Redacted(), m.Name, m.Version, m.Protocol)
+	if m.Name != name || m.Version != version || m.Protocol != protocol.Version || m.ProtocolVersion != e.ProtocolVersion {
+		return "", fmt.Errorf("%w: %s holds %s %s protocol %d protocol_version %q, not what the index lists",
+			ErrSource, u.Redacted(), m.Name, m.Version, m.Protocol, m.ProtocolVersion)
 	}
 	dst := filepath.Join(base, folder)
 	if err := os.RemoveAll(dst); err != nil {
@@ -378,11 +404,15 @@ func (r *Registry) Uninstall(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	dir := filepath.Join(r.dirs.Installed, name)
 	if tag.RowsAffected() == 0 {
-		if r.IsBuiltin(name) {
-			return fmt.Errorf("%w: %s is built in", ErrInvalid, name)
+		// A folder without an install row still holds code, which the owner must be able to remove.
+		if _, err := os.Lstat(dir); err != nil {
+			if r.IsBuiltin(name) {
+				return fmt.Errorf("%w: %s is built in", ErrInvalid, name)
+			}
+			return ErrNotFound
 		}
-		return ErrNotFound
 	}
 	if _, err := tx.Exec(ctx, `SELECT nextval('plugin_generation')`); err != nil {
 		return err
@@ -390,7 +420,7 @@ func (r *Registry) Uninstall(ctx context.Context, name string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(filepath.Join(r.dirs.Installed, name)); err != nil {
+	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
 	return r.Sync(ctx)
@@ -413,12 +443,7 @@ func (r *Registry) RemoveData(ctx context.Context, name string) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `DELETE FROM plugin_instance WHERE plugin = $1`, name)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.ConstraintName == "binding_instance_id_fkey" {
-		return ErrInUse
-	}
-	if err != nil {
+	if _, err := deleteInstances(ctx, tx, "plugin", name); err != nil {
 		return err
 	}
 	var database string

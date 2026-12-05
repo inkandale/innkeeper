@@ -59,7 +59,7 @@ func (e *env) addUpstream(config map[string]any) {
 	e.updir = e.t.TempDir()
 	cfg := map[string]any{"dir": e.updir, "fields": []string{"name", "description", "first_mes"}, "lorebooks": "standalone"}
 	maps.Copy(cfg, config)
-	id, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "upstream", Name: "Sites", Config: cfg})
+	id, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "upstream", Name: new("Sites"), Config: cfg})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func (e *env) writeSite(ref string, item map[string]any) {
 func (e *env) imported(ref string, data map[string]any) int64 {
 	e.t.Helper()
 	raw, _ := json.Marshal(data)
-	c, _, err := e.lib.Cards.CreateFromName(e.ctx, data["name"].(string), "upload", library.Edit{Data: raw, Source: "plugin:upstream"})
+	c, _, err := e.lib.Cards.CreateFromName(e.ctx, library.DefaultLibrary, data["name"].(string), "upload", library.Edit{Data: raw, Source: "plugin:upstream"})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -122,9 +122,10 @@ func TestReconcileAndSyncRefuseAPullOnlyTarget(t *testing.T) {
 	}
 }
 
-func TestAPullOnlyTargetCanBeRead(t *testing.T) {
+func TestAPullOnlyTargetListsNothingWithoutCallingIt(t *testing.T) {
 	e := setup(t, nil)
-	e.addUpstream(nil)
+	// A target.list call would fail.
+	e.addUpstream(map[string]any{"fail_list": "retryable"})
 	if items, err := e.s.Items(e.ctx, library.Card, e.up); err != nil || len(items) != 0 {
 		t.Fatalf("items = %+v, %v", items, err)
 	}
@@ -138,7 +139,7 @@ func (e *env) follow(card int64) Binding {
 		e.t.Fatal(err)
 	}
 	for _, b := range list {
-		if !b.Push {
+		if !b.Push && !b.Imported {
 			return b
 		}
 	}
@@ -158,7 +159,7 @@ func (e *env) followFailing(card int64) Binding {
 		e.t.Fatal(err)
 	}
 	for _, b := range list {
-		if !b.Push {
+		if !b.Push && !b.Imported {
 			return b
 		}
 	}
@@ -196,7 +197,7 @@ func TestFollowingASourceAcceptsTheFirstPluginRevision(t *testing.T) {
 	e.addUpstream(nil)
 	draft := map[string]any{"name": "Vyr", "description": "A dragon, someday.", "first_mes": "..."}
 	raw, _ := json.Marshal(draft)
-	c, _, err := e.lib.Cards.CreateFromName(e.ctx, "Vyr", "upload", library.Edit{Data: raw, Source: "ui"})
+	c, _, err := e.lib.Cards.CreateFromName(e.ctx, library.DefaultLibrary, "Vyr", "upload", library.Edit{Data: raw, Source: "ui"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,10 +246,12 @@ func TestAppLocalExtensionsOnASourceAreNotAnUpdate(t *testing.T) {
 	page := maps.Clone(vyrCard)
 	page["extensions"] = appLocal
 	raw, _ := json.Marshal(map[string]any{"spec": "chara_card_v3", "spec_version": "3.0", "data": page})
-	card, _, err := e.lib.ImportCard(e.ctx, "upload", "plugin:upstream", raw, "")
+	imported, err := e.lib.ImportItem(e.ctx, library.PluginItem{Kind: library.Card, InstanceID: e.up, Provenance: "upload",
+		Source: "plugin:upstream", Data: raw})
 	if err != nil {
 		t.Fatal(err)
 	}
+	card := imported.ID
 	if _, err := e.lib.Cards.AddSource(e.ctx, card, library.Source{Kind: "fake", Ref: "vyr"}); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +311,7 @@ func TestAKindThePluginDropsIsNoLongerFollowed(t *testing.T) {
 	e.publish("vyr", vyrCard, "")
 	e.follow(card)
 	e.reg.Manifests()["upstream"].SourceKinds = nil
-	if _, err := e.s.CheckSources(e.ctx, func(ScanProgress) {}); err != nil {
+	if _, err := e.s.CheckSources(e.ctx, library.DefaultLibrary, func(ScanProgress) {}); err != nil {
 		t.Fatal(err)
 	}
 	if list, err := e.s.Bindings(e.ctx, library.Card, card); err != nil || len(list) != 0 {
@@ -387,10 +390,11 @@ func recoded(t *testing.T, path string) string {
 func TestACardIsCheckedThroughOnlyThePluginsThatFollowItsSources(t *testing.T) {
 	e := setup(t, nil)
 	e.addUpstream(nil)
-	if _, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "brokenup", Name: "Broken", Config: map[string]any{"dir": e.t.TempDir()}}); err != nil {
+	if _, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "brokenup", Name: new("Broken"), Config: map[string]any{"dir": e.t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}
 	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", vyrCard, "")
 	e.follow(card)
 }
 
@@ -399,7 +403,7 @@ func TestACardsSourceCheckReportsTheFirstFollowersFailure(t *testing.T) {
 	// Created in this order, so brokenup's instance has the lower ID; each fails its describe its own way.
 	for _, plugin := range []string{"brokenup", "brokenagain"} {
 		cfg := map[string]any{"dir": e.t.TempDir(), "lorebooks": "never"}
-		if _, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: plugin, Name: plugin, Config: cfg}); err != nil {
+		if _, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: plugin, Name: new(plugin), Config: cfg}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -430,12 +434,100 @@ func TestFailedChecksOfASourceAreCounted(t *testing.T) {
 	}
 }
 
-func TestASourceGoneFromTheSiteIsMissing(t *testing.T) {
+func TestASourceGoneFromTheSiteIsNoLongerFollowed(t *testing.T) {
 	e := setup(t, nil)
 	e.addUpstream(nil)
 	card := e.imported("vyr", vyrCard)
-	if b := e.follow(card); b.RemoteState != remoteMissing || b.CheckFailures != 0 {
-		t.Fatalf("binding = %+v", b)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.s.Bindings(e.ctx, library.Card, card); slices.ContainsFunc(list, func(b Binding) bool { return !b.Push && !b.Imported }) {
+		t.Fatalf("bindings = %+v, want the followed one gone", list)
+	}
+	if srcs, _ := e.lib.Cards.Sources(e.ctx, card); len(srcs) != 0 {
+		t.Fatalf("sources = %+v, want it removed", srcs)
+	}
+	ch, err := e.s.Changes(e.ctx, ChangesFilter{})
+	if err != nil || len(ch.Gone) != 1 || ch.Gone[0].ID != card || ch.Gone[0].Name != "Vyr" || len(ch.Rows) != 0 {
+		t.Fatalf("changes = %+v, %v", ch, err)
+	}
+	if err := e.s.DismissGone(e.ctx, ch.Gone[0].GoneAt); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 0 {
+		t.Fatalf("after dismissing = %+v", ch.Gone)
+	}
+}
+
+func TestDismissingGoneSourcesKeepsOnesFoundLater(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	first, later := e.imported("vyr", vyrCard), e.imported("dain", vyrCard)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, first); err != nil {
+		t.Fatal(err)
+	}
+	ch, _ := e.s.Changes(e.ctx, ChangesFilter{})
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.DismissGone(e.ctx, ch.Gone[0].GoneAt); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 1 || ch.Gone[0].ID != later {
+		t.Fatalf("gone = %+v, want only card %d", ch.Gone, later)
+	}
+}
+
+func TestReaddingAGoneSourceClearsItsNotice(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.lib.Cards.AddSource(e.ctx, card, library.Source{Kind: "fake", Ref: "vyr"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := e.s.Changes(e.ctx, ChangesFilter{}); len(ch.Gone) != 0 {
+		t.Fatalf("gone = %+v", ch.Gone)
+	}
+}
+
+func TestAcknowledgingASourceUpdateAcceptsTheSitesCopy(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
+	e.follow(card)
+	before := e.revisions(card)
+	if err := e.s.AcknowledgeSourceUpdates(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if cards, _ := e.followedStates(); len(cards) != 0 || e.revisions(card) != before {
+		t.Fatalf("entries = %+v; revisions %d, want %d", cards, e.revisions(card), before)
+	}
+	if got := e.follow(card); got.RemoteState != remoteUnchanged {
+		t.Fatalf("checked again = %+v", got)
+	}
+	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone, again."}, "")
+	if got := e.follow(card); got.RemoteState != remoteChanged {
+		t.Fatalf("after another change = %+v", got)
+	}
+}
+
+func TestAcknowledgingANewAvatarAcceptsIt(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	card := e.imported("vyr", vyrCard)
+	e.publish("vyr", vyrCard, patternPNG(t, func(x, _ int) uint8 { return uint8(x / 8 % 2 * 255) }))
+	e.follow(card)
+	e.publish("vyr", vyrCard, patternPNG(t, func(x, y int) uint8 { return uint8((x-32)*(x-32)+(y-32)*(y-32)) / 128 * 255 }))
+	e.follow(card)
+	if err := e.s.AcknowledgeSourceUpdates(e.ctx, library.Card, card); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.follow(card); got.RemoteState != remoteUnchanged {
+		t.Fatalf("after acknowledging the avatar = %+v", got)
 	}
 }
 
@@ -505,22 +597,25 @@ func TestChangesListSourceUpdates(t *testing.T) {
 	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
 	e.publish("paused", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, "")
 	e.publish("same", vyrCard, "")
-	for _, c := range []int64{changed, gone, same} {
+	for _, c := range []int64{changed, same} {
 		e.follow(c)
 	}
 	if _, err := e.s.SetPaused(e.ctx, e.follow(paused).ID, true); err != nil {
 		t.Fatal(err)
 	}
 	e.update(same, func(ed *library.Edit) { ed.Data = setField(ed.Data, "description", "My red dragon.") })
+	if _, err := e.s.CheckEntitySources(e.ctx, library.Card, gone); err != nil {
+		t.Fatal(err)
+	}
 	cards, _ := e.followedStates()
-	if cards[changed].State != ChangeUpdate || cards[gone].State != ChangeMissing || len(cards) != 2 {
+	if cards[changed].State != ChangeUpdate || len(cards) != 1 {
 		t.Fatalf("entries = %+v", cards)
 	}
 	srcs, _ := e.lib.Cards.Sources(e.ctx, changed)
 	if err := e.lib.Cards.RemoveSource(e.ctx, changed, srcs[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if cards, _ := e.followedStates(); len(cards) != 1 {
+	if cards, _ := e.followedStates(); len(cards) != 0 {
 		t.Fatalf("after removing a source = %+v", cards)
 	}
 }
@@ -745,8 +840,8 @@ func TestAutosyncTakesASourceUpdateWithoutConflicts(t *testing.T) {
 	if _, err := e.s.SetAutosync(e.ctx, b.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	p, err := e.s.CheckSources(e.ctx, func(ScanProgress) {})
-	if err != nil || p.Applied != 1 || p.Changed != 0 {
+	p, err := e.s.CheckSources(e.ctx, library.DefaultLibrary, func(ScanProgress) {})
+	if err != nil || p.Applied != 1 || p.Changed != 0 || p.cardsApplied != 1 {
 		t.Fatalf("progress = %+v, %v", p, err)
 	}
 	var data map[string]any
@@ -770,7 +865,7 @@ func TestAutosyncLeavesAConflictingSourceUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.revisions(card)
-	p, err := e.s.CheckSources(e.ctx, func(ScanProgress) {})
+	p, err := e.s.CheckSources(e.ctx, library.DefaultLibrary, func(ScanProgress) {})
 	if err != nil || p.Applied != 0 || e.revisions(card) != before {
 		t.Fatalf("progress = %+v, %v; revisions %d, want %d", p, err, e.revisions(card), before)
 	}
@@ -791,7 +886,7 @@ func TestAutosyncLeavesASourceUpdateWithADifferentAvatar(t *testing.T) {
 	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."},
 		patternPNG(t, func(x, y int) uint8 { return uint8((x-32)*(x-32)+(y-32)*(y-32)) / 128 * 255 }))
 	before := e.revisions(card)
-	p, err := e.s.CheckSources(e.ctx, func(ScanProgress) {})
+	p, err := e.s.CheckSources(e.ctx, library.DefaultLibrary, func(ScanProgress) {})
 	if err != nil || p.Applied != 0 || e.revisions(card) != before {
 		t.Fatalf("progress = %+v, %v; revisions %d, want %d", p, err, e.revisions(card), before)
 	}
@@ -810,7 +905,7 @@ func TestAutosyncKeepsTheCardsOwnAvatar(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.publish("vyr", map[string]any{"name": "Vyr", "description": "A red dragon.", "first_mes": "Begone."}, stripes)
-	p, err := e.s.CheckSources(e.ctx, func(ScanProgress) {})
+	p, err := e.s.CheckSources(e.ctx, library.DefaultLibrary, func(ScanProgress) {})
 	if err != nil || p.Applied != 1 {
 		t.Fatalf("progress = %+v, %v", p, err)
 	}
@@ -821,5 +916,29 @@ func TestAutosyncKeepsTheCardsOwnAvatar(t *testing.T) {
 	}
 	if data["first_mes"] != "Begone." || own == nil || head.AvatarBlob == nil || *head.AvatarBlob != *own {
 		t.Fatalf("head = %v, avatar %v, want %v", data, head.AvatarBlob, own)
+	}
+}
+
+func TestSourceCheckStaysInItsLibrary(t *testing.T) {
+	e := setup(t, nil)
+	e.addUpstream(nil)
+	here := e.imported("vyr", vyrCard)
+	there := e.imported("vyr", vyrCard)
+	archive, err := e.lib.CreateLibrary(e.ctx, "Archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(e.ctx, `UPDATE card SET library_id = $1 WHERE id = $2`, archive.ID, there); err != nil {
+		t.Fatal(err)
+	}
+	e.publish("vyr", vyrCard, "")
+	p, err := e.s.CheckSources(e.ctx, archive.ID, func(ScanProgress) {})
+	if err != nil || p.Checked != 1 {
+		t.Fatalf("progress = %+v, %v", p, err)
+	}
+	for card, want := range map[int64]int{here: 0, there: 1} {
+		if list, err := e.s.Bindings(e.ctx, library.Card, card); err != nil || len(list) != want {
+			t.Fatalf("card %d bindings = %+v, %v; want %d", card, list, err, want)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/targets"
 	"github.com/inkandale/innkeeper/internal/tier"
+	"github.com/inkandale/innkeeper/protocol"
 )
 
 type pushIn struct {
@@ -104,7 +105,7 @@ func (s *Server) targetRoutes(api huma.API) {
 				if _, err := ents.Get(ctx, in.ID); err != nil {
 					return nil, s.fail(err)
 				}
-				if _, err := s.usable(ctx, in.Body.InstanceID, "push"); err != nil {
+				if _, err := s.usable(ctx, in.Body.InstanceID, protocol.CapabilityPush); err != nil {
 					return nil, err
 				}
 				if in.Body.Confirm != "" {
@@ -192,7 +193,7 @@ func (s *Server) targetRoutes(api huma.API) {
 		if q.Filter == nil && q.Text == "" {
 			return nil, huma.Error400BadRequest("bulk actions need a filter or text; to select every card, filter on archived")
 		}
-		if _, err := s.usable(ctx, instanceID, "push"); err != nil {
+		if _, err := s.usable(ctx, instanceID, protocol.CapabilityPush); err != nil {
 			return nil, err
 		}
 		if k == library.Lorebook {
@@ -308,11 +309,16 @@ func (s *Server) targetRoutes(api huma.API) {
 		})
 
 	huma.Register(api, huma.Operation{OperationID: "start-source-check", Method: http.MethodPost,
-		Path: "/source-checks", Summary: "Check every site source for updates", Tags: tags, DefaultStatus: http.StatusAccepted,
-		Description: "Follows each card's and lorebook's site sources and reads them back. With autosync on for a binding, " +
-			"takes an update that merges without conflicts. Returns the check already queued or running, if there is one."},
-		func(ctx context.Context, _ *struct{}) (*jobResp, error) {
-			j, err := s.Queue.EnqueueOnce(ctx, jobs.Spec{Kind: targets.SourceCheckKind})
+		Path: "/source-checks", Summary: "Check a library's site sources for updates", Tags: tags, DefaultStatus: http.StatusAccepted,
+		Description: "Follows the site sources of each card and lorebook in the library and reads them back. With autosync on for a binding, " +
+			"takes an update that merges without conflicts. Returns the check already queued or running, if there is one, even for another library."},
+		func(ctx context.Context, in *libraryQuery) (*jobResp, error) {
+			lib, err := s.checkLibrary(ctx, in.Library)
+			if err != nil {
+				return nil, err
+			}
+			// ponytail: a start joins a running check of another library; match on the payload if owners check several.
+			j, err := s.Queue.EnqueueOnce(ctx, jobs.Spec{Kind: targets.SourceCheckKind, Payload: targets.SourceCheckPayload{Library: lib}})
 			if err != nil {
 				return nil, s.fail(err)
 			}

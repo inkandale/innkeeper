@@ -2,7 +2,7 @@
 
 Rules for any AI agent writing code in this repo. The core is Go
 (`cmd/`, `internal/`, `cardhash/`, `protocol/`); the web UI is React and
-TypeScript (`web/src`). Setup and tests are in the [README](README.md).
+TypeScript (`web/src`). Setup and tests are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Before you write code
 
@@ -28,6 +28,8 @@ TypeScript (`web/src`). Setup and tests are in the [README](README.md).
   `internal/`, `web/src`, or the MCP tools; generalize the shared code.
 - Core knows plugins only through the manifest and the protocol. Never
   branch on a plugin's name.
+- Every addition to the protocol bumps `protocol.Minor` and adds a row to
+  the version table in `docs/protocol.md`.
 - Behavior specific to one app or one site belongs in its plugin.
 
 ## SOLID, applied to Go
@@ -51,6 +53,8 @@ TypeScript (`web/src`). Setup and tests are in the [README](README.md).
   the report names. Grep all callers first.
 - The API schema is generated: edit Go, then run `npm run gen` in `web/`.
   Never hand-edit `web/openapi.json` or `web/src/api/schema.d.ts`.
+- Released migrations in `internal/db/migrations` are append-only. A
+  database that already ran one never sees an edit to it; add a new one.
 
 ## Clean code
 
@@ -107,6 +111,22 @@ Reject these in your own output:
 - Unrelated edits: reformatting, renames, or refactors outside the task.
 - Placeholder code: `TODO: implement`, stub returns, fake data in non-test
   code.
+
+## UI feedback
+
+Tell the user about an event in exactly one place:
+
+| Use | When | How |
+|---|---|---|
+| Toast | The outcome of an action the user fires and moves on from: a confirmation, an Undo, a background job | `toast.success` from `sonner`; `toastJob` for a job; `toastError` for an error |
+| Inline | The outcome belongs to a form or panel the user is still looking at: validation, save state, a connection test | An `.error` or `role="status"` element by the control, and `meta: { toast: false }` on the mutation |
+| Banner | A state of the page, not an event: a conflict, a stale preview | `.banner`, shown until the state changes |
+| Run header | Only while a forge run locks the page | `RunHeader`; a run that succeeds becomes a toast |
+
+- Every failed mutation shows a toast unless it sets
+  `meta: { toast: false }`. A mutation that shows its error inline must set
+  it, or the error shows twice.
+- Successes close themselves; errors stay until dismissed.
 
 ## Tests
 

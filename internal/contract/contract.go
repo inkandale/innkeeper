@@ -25,13 +25,21 @@ import (
 // variable so tests can shorten it.
 var callTimeout = 5 * time.Second
 
-// DatabaseURL is sent to the plugin as database_url, for a plugin that
-// declares `database = true`. Empty sends none.
-var DatabaseURL string
-
-// Config is sent to the plugin as its instance config. Nil sends an empty
-// one.
-var Config map[string]any
+// Options are what Check gives the plugin beyond its manifest.
+type Options struct {
+	// DatabaseURL is sent to the plugin as database_url, for a plugin that
+	// declares `database = true`. Empty sends none.
+	DatabaseURL string
+	// Config is sent to the plugin as its instance config. Nil sends an
+	// empty one.
+	Config map[string]any
+	// Provider is the folder of the plugin that answers the services a
+	// checked plugin uses. A plugin with uses fails the check without one.
+	Provider string
+	// ProviderConfig is the provider's instance config as JSON. The check
+	// replaces ${INNKEEPER_FAKE_AI_URL} in it with its model server's URL.
+	ProviderConfig string
+}
 
 // Result is the outcome of one check. Err is nil when it passed.
 type Result struct {
@@ -41,7 +49,7 @@ type Result struct {
 
 // Check runs every check against the plugin in dir. It returns an error only
 // when the manifest can't be loaded, since nothing else can be checked then.
-func Check(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) {
+func Check(ctx context.Context, dir string, opts Options, log *slog.Logger) ([]Result, error) {
 	m, err := protocol.LoadManifest(dir)
 	if err != nil {
 		return nil, err
@@ -62,12 +70,12 @@ func Check(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) 
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return nil, err
 	}
-	config := Config
+	config := opts.Config
 	if config == nil {
 		config = map[string]any{}
 	}
 	params := protocol.InitializeParams{InstanceID: "contract-check", Config: config, Secrets: secrets,
-		BlobStores: map[string]string{"contract-check": root}, BlobTmp: tmp, DatabaseURL: DatabaseURL}
+		BlobStores: map[string]string{"contract-check": root}, BlobTmp: tmp, DatabaseURL: opts.DatabaseURL}
 
 	p, err := pluginhost.Start(ctx, m, params, noCore, log)
 	results := []Result{{"initialize handshake matches manifest", err}}
@@ -85,25 +93,30 @@ func Check(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) 
 		return exited(results, p), nil
 	}
 
-	suites := []struct {
-		capabilities []string
-		run          func() []Result
-	}{
-		{[]string{"push", "pull"}, func() []Result { return checkTarget(ctx, p, m) }},
-		{[]string{"auth"}, func() []Result { return []Result{{"auth.setup returns a form or -32601", checkSetup(ctx, p)}} }},
-		{[]string{"mcp"}, func() []Result { return []Result{{"mcp.tools returns valid tools", checkTools(ctx, p)}} }},
-		{[]string{"action"}, func() []Result { return checkActions(ctx, p) }},
-		{[]string{"records"}, func() []Result { return checkRecords(ctx, p, m) }},
-		{[]string{"enrich"}, func() []Result { return []Result{{checkEnrichName, checkEnrich(ctx, p, m)}} }},
-		{[]string{"ai"}, func() []Result { return []Result{{checkServicesName, checkServices(ctx, p)}} }},
-		{[]string{"catalog"}, func() []Result { return checkCatalog(ctx, p, tmp) }},
-		{[]string{"sites"}, func() []Result { return checkSites(ctx, p) }},
-		{[]string{"codec"}, func() []Result {
+	suites := []suite{
+		{[]string{protocol.CapabilityPush, protocol.CapabilityPull}, func() []Result { return checkTarget(ctx, p, m) }, nil},
+		{[]string{protocol.CapabilityAuth}, func() []Result {
+			return runChecks(ctx, p, []check{
+				{"auth.begin returns a form or a redirect", func(ctx context.Context) error { return checkBegin(ctx, p) }},
+				{"auth.setup returns a form or -32601", func(ctx context.Context) error { return checkSetup(ctx, p) }},
+			})
+		}, nil},
+		{[]string{protocol.CapabilityMCP}, func() []Result { return checkMCP(ctx, p) }, driveMCP},
+		{[]string{protocol.CapabilityAction}, func() []Result { return checkActions(ctx, p) }, driveActions},
+		{[]string{protocol.CapabilityRecords}, func() []Result { return checkRecords(ctx, p, m, tmp) }, driveRecords(m, tmp)},
+		{[]string{protocol.CapabilityImport}, func() []Result { return []Result{{checkImportName, checkImport(ctx, p)}} }, driveImport},
+		{[]string{protocol.CapabilityEnrich}, func() []Result { return []Result{{checkEnrichName, checkEnrich(ctx, p, m)}} }, driveEnrich},
+		{[]string{protocol.CapabilitySettings}, func() []Result { return checkSettings(ctx, p, m) }, driveSettings(m)},
+		{[]string{protocol.CapabilityAI, protocol.CapabilityEnrich}, func() []Result { return checkServices(ctx, p) }, nil},
+		{[]string{protocol.CapabilityCatalog}, func() []Result { return checkCatalog(ctx, p, tmp, len(opts.Config) > 0) }, nil},
+		{[]string{protocol.CapabilitySites}, func() []Result { return checkSites(ctx, p) }, nil},
+		{[]string{protocol.CapabilityUI}, func() []Result { return []Result{{checkUIName, checkUI(ctx, p)}} }, nil},
+		{[]string{protocol.CapabilityCodec}, func() []Result {
 			return runChecks(ctx, p, []check{
 				{checkRoundTripName, func(ctx context.Context) error { return checkRoundTrip(ctx, p, m, tmp) }},
 				{checkRejectsName, func(ctx context.Context) error { return checkRejects(ctx, p, tmp) }},
 			})
-		}},
+		}, nil},
 	}
 	for _, suite := range suites {
 		if !slices.ContainsFunc(suite.capabilities, m.Has) {
@@ -116,7 +129,7 @@ func Check(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) 
 	}
 
 	if len(m.Uses) > 0 {
-		results = append(results, checkUses(ctx, m, params, log)...)
+		results = append(results, checkUses(ctx, m, params, opts, suites, log)...)
 	}
 
 	callCtx, cancel = context.WithTimeout(ctx, callTimeout)
@@ -128,6 +141,18 @@ func Check(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) 
 	results = append(results, Result{"answers shutdown", err})
 	return append(results, Result{"exits after shutdown", p.Stop()}), nil
 }
+
+// suite is the checks for a set of capabilities, run when the plugin has
+// any of them. drive, if set, is the calls of those capabilities that may use
+// a service, for checkUses to make.
+type suite struct {
+	capabilities []string
+	run          func() []Result
+	drive        func(context.Context, caller) []func(context.Context) error
+}
+
+// caller makes one call to the plugin.
+type caller func(ctx context.Context, method string, params, result any) error
 
 // checkSecrets gives each secret the manifest declares a placeholder value.
 func checkSecrets(m *protocol.Manifest) map[string]string {
@@ -164,8 +189,9 @@ func dead(err error, p *pluginhost.Process) bool {
 
 const checkGoneName = "a pull-only target answers -32004 for an item it doesn't have"
 
-// checkTarget checks target.describe and, for a pull target, its lists. A
-// pull-only target follows site sources, so it must also say when one is gone.
+// checkTarget checks target.describe and, for an app it pulls from, its
+// lists. A pull-only target has no app to list; it follows site sources, so
+// it must say when one is gone.
 func checkTarget(ctx context.Context, p *pluginhost.Process, m *protocol.Manifest) []Result {
 	info, err := checkDescribe(ctx, p, m)
 	results := []Result{{"target.describe returns a valid description", err}}
@@ -179,16 +205,23 @@ func checkTarget(ctx context.Context, p *pluginhost.Process, m *protocol.Manifes
 			return results
 		}
 	}
-	if !info.Pull {
-		return results
+	if m.Has(protocol.CapabilityPush) && info.Delete {
+		err = checkPut(ctx, p, info)
+		results = append(results, Result{checkPutName, err})
+		if dead(err, p) {
+			return results
+		}
 	}
-	err = checkLists(ctx, p)
-	results = append(results, Result{"a pull target answers target.list and target.list_lorebooks", err})
-	if m.Has("push") || dead(err, p) {
+	switch {
+	case !info.Pull:
 		return results
+	case m.PullOnly():
+		return append(results, Result{checkGoneName, checkGone(ctx, p, info)})
 	}
-	return append(results, Result{checkGoneName, checkGone(ctx, p, info)})
+	return append(results, Result{checkListsName, checkLists(ctx, p)})
 }
+
+const checkListsName = "a pull target answers target.list and target.list_lorebooks"
 
 // checkGone asks for a card, and a lorebook if the target keeps standalone
 // ones, that no site has. The core shows -32004 as "no longer on the site", and
@@ -224,6 +257,42 @@ func checkDelete(ctx context.Context, p *pluginhost.Process, info protocol.Targe
 	return nil
 }
 
+const checkPutName = "a push target answers target.put with a remote_id or a plugin error"
+
+// checkPut puts the sample card, and a lorebook if the target keeps
+// standalone ones, then deletes what it made. It runs only on targets that
+// can delete, so a check against a real app leaves nothing behind. Without
+// its app the target can only fail, so any error but -32601 counts as an
+// answer.
+func checkPut(ctx context.Context, p *pluginhost.Process, info protocol.TargetInfo) error {
+	type put struct {
+		method, delete string
+		params         any
+	}
+	puts := []put{{protocol.MethodTargetPut, protocol.MethodTargetDelete, protocol.TargetPutParams{Card: sampleCard, Key: contractNone}}}
+	if info.Lorebooks == protocol.LorebooksStandalone {
+		puts = append(puts, put{protocol.MethodTargetPutLorebook, protocol.MethodTargetDeleteLorebook,
+			protocol.TargetPutLorebookParams{Lorebook: sampleLorebook, Key: contractNone}})
+	}
+	for _, pt := range puts {
+		var res protocol.TargetPutResult
+		err := call(ctx, p, pt.method, pt.params, &res)
+		if answered(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", pt.method, err)
+		}
+		if res.RemoteID == "" {
+			return fmt.Errorf("%s: remote_id is empty", pt.method)
+		}
+		if err := call(ctx, p, pt.delete, protocol.TargetDeleteParams{RemoteID: res.RemoteID}, nil); err != nil {
+			return fmt.Errorf("%s of the checked item: %w", pt.delete, err)
+		}
+	}
+	return nil
+}
+
 // checkTmpFile reports why path isn't a file the core would take from blob_tmp.
 func checkTmpFile(path, tmp string) error {
 	if !inside(path, tmp) {
@@ -247,7 +316,7 @@ func checkDescribe(ctx context.Context, p *pluginhost.Process, m *protocol.Manif
 	if err := info.Validate(); err != nil {
 		return info, err
 	}
-	if info.Pull && !m.Has("pull") {
+	if info.Pull && !m.Has(protocol.CapabilityPull) {
 		return info, errors.New("pull is true, but the manifest doesn't declare the pull capability")
 	}
 	return info, nil
@@ -276,25 +345,22 @@ func checkLists(ctx context.Context, p *pluginhost.Process) error {
 	return nil
 }
 
-func checkTools(ctx context.Context, p *pluginhost.Process) error {
-	var res protocol.MCPToolsResult
-	if err := call(ctx, p, protocol.MethodMCPTools, nil, &res); err != nil {
+// checkBegin wants a valid login reply. Checked without its config, a
+// provider may only fail, so any error but -32601 counts as an answer.
+func checkBegin(ctx context.Context, p *pluginhost.Process) error {
+	var res protocol.AuthBeginResult
+	err := call(ctx, p, protocol.MethodAuthBegin, protocol.AuthBeginParams{}, &res)
+	if answered(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
-	var errs []error
-	for _, t := range res.Tools {
-		if seen[t.Name] {
-			errs = append(errs, fmt.Errorf("tool name %q repeats", t.Name))
-		}
-		seen[t.Name] = true
-		errs = append(errs, t.Validate())
-	}
-	return errors.Join(errs...)
+	return res.Validate()
 }
 
 // checkSetup accepts a plugin without setup, or one whose form is a JSON
-// object.
+// Schema object.
 func checkSetup(ctx context.Context, p *pluginhost.Process) error {
 	var res protocol.AuthSetupResult
 	err := call(ctx, p, protocol.MethodAuthSetup, nil, &res)
@@ -305,11 +371,7 @@ func checkSetup(ctx context.Context, p *pluginhost.Process) error {
 	if err != nil {
 		return err
 	}
-	var form map[string]any
-	if err := json.Unmarshal(res.Form, &form); err != nil || form == nil {
-		return errors.New("form is not a JSON object")
-	}
-	return nil
+	return res.Validate()
 }
 
 // call makes one plugin call with its own timeout.
@@ -362,7 +424,8 @@ const (
 	checkRejectsName   = "codec.decode rejects a file that isn't a card"
 )
 
-var sampleCard = json.RawMessage(`{"spec": "chara_card_v3", "spec_version": "3.0", "data": {"name": "Contract Check", "description": "A card for the codec check.", "first_mes": "Hello."}}`)
+// sampleCard has a sentence of text, since a plugin may refuse a near-empty card.
+var sampleCard = json.RawMessage(`{"spec": "chara_card_v3", "spec_version": "3.0", "data": {"name": "Contract Check", "description": "A retired lighthouse keeper who tells sailors' stories to anyone who visits the harbor.", "first_mes": "Hello."}}`)
 
 // checkRoundTrip encodes the sample card in each format and decodes it back.
 func checkRoundTrip(ctx context.Context, p *pluginhost.Process, m *protocol.Manifest, tmp string) error {

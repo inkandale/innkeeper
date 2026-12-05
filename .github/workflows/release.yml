@@ -2,14 +2,19 @@ name: release
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   release-please:
+    needs: ci
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -21,10 +26,14 @@ jobs:
     steps:
       - id: rp
         uses: googleapis/release-please-action@v5
+        with:
+          target-branch: main
 
   # Runs here rather than on the tag: a tag pushed with GITHUB_TOKEN starts no workflows.
+  # develop builds :latest; main builds only a release.
   image:
-    needs: release-please
+    needs: [ci, release-please]
+    if: ${{ !cancelled() && needs.ci.result == 'success' && (github.ref == 'refs/heads/develop' || needs.release-please.outputs.created == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,35 +48,48 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # A release builds the Dockerfile's pinned plugins; develop builds main's
+      # newest commit, by hash so the layer cache can't reuse an older clone.
+      - id: plugins
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/develop ]; then
+            ref=$(git ls-remote https://github.com/inkandale/innkeeper-plugins.git refs/heads/main | cut -f1)
+          else
+            ref=$(sed -n 's/^ARG PLUGINS_REF=//p' Dockerfile)
+          fi
+          test -n "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          labels: |
+            io.github.inkandale.innkeeper.plugins-ref=${{ steps.plugins.outputs.ref }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/develop' }}
             type=sha,prefix=sha-
             type=semver,pattern={{version}},value=${{ needs.release-please.outputs.version }},enable=${{ needs.release-please.outputs.created == 'true' }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.version }},enable=${{ needs.release-please.outputs.created == 'true' }}
-      # Building main's commit rather than "main" keeps the layer cache from
-      # reusing an older clone.
-      - id: plugins
-        run: |
-          ref=$(git ls-remote https://github.com/inkandale/innkeeper-plugins.git refs/heads/main | cut -f1)
-          test -n "$ref"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - id: version
+        run: echo "version=${RELEASE:-develop-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE: ${{ needs.release-please.outputs.created == 'true' && needs.release-please.outputs.version || '' }}
       - uses: docker/build-push-action@v7
         with:
           context: .
           push: true
-          build-args: PLUGINS_REF=${{ steps.plugins.outputs.ref }}
+          build-args: |
+            PLUGINS_REF=${{ steps.plugins.outputs.ref }}
+            VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # The chart and compose.yaml name the release's image, so they wait for it.
   chart:
-    needs: release-please
+    needs: [release-please, image]
     if: needs.release-please.outputs.created == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -88,7 +110,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
 
   ink:
-    needs: release-please
+    needs: [release-please, image]
     if: needs.release-please.outputs.created == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -108,6 +130,7 @@ jobs:
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags="-s -w -X main.version=$VERSION" -o "dist/ink_${VERSION}_${os}_${arch}${ext}" ./cmd/ink
           done
+          cp compose.yaml dist/
           (cd dist && sha256sum -- * > checksums.txt)
           gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
         env:

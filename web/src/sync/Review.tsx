@@ -6,26 +6,12 @@ import { CardPicker } from "../cards/CardPicker";
 import { instancesQuery, useFollowers } from "../api/queries";
 import { text } from "../card/draft";
 import { useJob } from "../settings/jobUtil";
-import { useToast } from "../shell/Toasts";
+import { useLibrary } from "../shell/library";
 import { Diff, type Choices, type Sides } from "./Diff";
-import {
-  changePath,
-  changesFilter,
-  changesPath,
-  compareItem,
-  optionKey,
-  optionLabel,
-  queueReviews,
-  resolution,
-  resolveItem,
-  rows,
-  siteOf,
-  snapshotOf,
-  type Comparison,
-  type Item,
-  type Option,
-} from "./sync";
+import { changePath, changesFilter, changesPath, compareItem, optionKey, optionLabel, queueReviews, resolution, resolveItem, siteOf, snapshotOf, findItem, statusLabel, type Comparison, type Item, type Option } from "./sync";
 import "./Sync.css";
+import { toastError } from "../shell/Toasts";
+import { toast } from "sonner";
 
 /** Review is the diff editor: one app item against a library card, decided hunk by hunk, with the card's world books nested. */
 export function Review() {
@@ -39,6 +25,7 @@ export function Review() {
 
 function ReviewItem() {
   const params = useParams();
+  const library = useLibrary();
   const instance = Number(params.instance);
   // lorebook-items is the segment links had before they named the kind.
   const kind: Kind = params.kind === "lorebook" || params.kind === "lorebook-items" ? "lorebook" : "card";
@@ -50,12 +37,11 @@ function ReviewItem() {
   const filter = changesFilter(search);
   const follows = useFollowers();
   const followed = !!follows?.has(instance);
-  const appName = useQuery(instancesQuery).data?.find((i) => i.id === instance)?.name;
+  const appName = useQuery(instancesQuery).data?.find((i) => i.id === instance)?.label;
   const sides = { library: "Library", app: followed ? siteOf(remoteId) : appName || "App" };
   const navigate = useNavigate();
   const location = useLocation();
   const qc = useQueryClient();
-  const toast = useToast();
 
   const job = useJob(jobId, { enabled: !!jobId, follow: false });
   const changes = useQuery({
@@ -72,7 +58,7 @@ function ReviewItem() {
   const next = reviews[at + 1];
   const onward = () => navigate(next ? changePath(next, filter) : changesPath(filter));
   const snap = snapshotOf(job.data);
-  const item = snap && rows(snap).find((r) => r.kind === kind && r.item.remote_id === remoteId)?.item;
+  const item = snap && findItem(snap, kind, remoteId);
   const suggested = item?.suggested;
   const candidates = item?.candidates ?? [];
   const card =
@@ -158,7 +144,7 @@ function ReviewItem() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["search"] });
-      toast({ text: followed ? `Resolved ${name}.` : `Resolved ${item?.name || remoteId}. Push to send the library's side to the app.` });
+      toast.success(followed ? `Resolved ${name}.` : `Resolved ${item?.name || remoteId}. Push to send the library's side to the app.`);
       if (queue) {
         void qc.invalidateQueries({ queryKey: ["sync", "changes"] });
         onward();
@@ -178,7 +164,7 @@ function ReviewItem() {
       }
       // Nested world book imports carry the snapshot's hash, which only a new sync refreshes.
       const more = e instanceof ApiError && e.status === 409 ? " If this keeps happening, run Sync again." : "";
-      toast({ text: e.message + more, error: true });
+      toastError(e.message + more);
     },
   });
 
@@ -199,7 +185,7 @@ function ReviewItem() {
       <section aria-label={name}>
         <div className="row">
           <h1>{name}</h1>
-          {item && <span className="muted">{item.verdict}</span>}
+          {item && <span className="muted">{statusLabel[item.verdict]}</span>}
           {at >= 0 && <span className="muted">{`${at + 1} of ${reviews.length}`}</span>}
           {!followed && (
             <span className="row" role="radiogroup" aria-label="Action">
@@ -267,7 +253,7 @@ function ReviewItem() {
               ))}
             </select>
           )}
-          <CardPicker kind={kind} label="Other match" onPick={pickCard} />
+          <CardPicker kind={kind} library={library} label="Other match" onPick={pickCard} />
         </div>
         {card === 0 ? (
           <p>No library match. Find one above, or import it.</p>
@@ -324,7 +310,7 @@ function NestedLorebook(props: {
   return (
     <section className="nested-item" aria-label={`World book ${lb.name || lb.remote_id}`}>
       <h2>
-        {lb.name || lb.remote_id} <span className="muted">{lb.verdict}</span>
+        {lb.name || lb.remote_id} <span className="muted">{statusLabel[lb.verdict]}</span>
       </h2>
       {lb.error && <p className="error">{lb.error}</p>}
       {!!lb.options?.length && (

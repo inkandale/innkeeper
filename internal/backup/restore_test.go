@@ -70,6 +70,8 @@ func source(t *testing.T) (assets, config []byte, box *secrets.Box) {
 			SELECT i.id, c.id, 'r1', 'unchanged', '{}', 'h' FROM plugin_instance i, card c;
 		INSERT INTO push (binding_id, revision_id, pushed_hash, remote_id)
 			SELECT b.id, c.head_revision_id, 'h', 'r1' FROM binding b JOIN card c ON c.id = b.card_id;
+		INSERT INTO plugin_source (id, url) VALUES ('mine', 'https://example.com/index.toml');
+		INSERT INTO plugin_install (name, source, version, sha256) VALUES ('fake', 'mine', '1.2.3', 'abc');
 		CREATE SCHEMA plugin_fake;
 		CREATE TABLE plugin_fake.note (body text);
 		INSERT INTO plugin_fake.note VALUES ('remember the forge')`); err != nil {
@@ -228,7 +230,7 @@ func TestRestoreAssets(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	checkAssets(t, tg)
-	c, _, err := tg.lib.Cards.Create(context.Background(), "new", "upload",
+	c, _, err := tg.lib.Cards.Create(context.Background(), library.DefaultLibrary, "new", "upload",
 		library.Edit{Data: json.RawMessage(`{"name": "New"}`), Source: "ui"})
 	if err != nil {
 		t.Fatal(err)
@@ -256,6 +258,11 @@ func TestRestoreConfig(t *testing.T) {
 	}
 	if s, err := box.Open(sealed); err != nil || s["token"] != "s3cret" {
 		t.Fatalf("secrets = %v, %v", s, err)
+	}
+	var source, version string
+	if err := tg.pool.QueryRow(ctx, `SELECT i.source, i.version FROM plugin_install i JOIN plugin_source s ON s.id = i.source
+		WHERE i.name = 'fake'`).Scan(&source, &version); err != nil || source != "mine" || version != "1.2.3" {
+		t.Fatalf("plugin install = %s %s, %v", source, version, err)
 	}
 	var body string
 	if err := tg.pool.QueryRow(ctx, `SELECT body FROM plugin_fake.note`).Scan(&body); err != nil || body != "remember the forge" {
@@ -313,7 +320,7 @@ func TestRestoreRefusesExistingData(t *testing.T) {
 func TestRestoreReplaceAssets(t *testing.T) {
 	assets, _, _ := source(t)
 	tg := newTarget(t)
-	if _, _, err := tg.lib.Cards.Create(context.Background(), "other", "upload",
+	if _, _, err := tg.lib.Cards.Create(context.Background(), library.DefaultLibrary, "other", "upload",
 		library.Edit{Data: json.RawMessage(`{"name": "Other"}`), Source: "ui"}); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +346,7 @@ func TestRestoreReplaceKeepsBindingsWhole(t *testing.T) {
 	seed(t, lib)
 	assets := archive(t, pool, Assets, o)
 	// A second card, absent from the archive, with a binding.
-	c, _, err := lib.Cards.Create(ctx, "later", "upload", library.Edit{Data: json.RawMessage(`{"name": "Later"}`), Source: "ui"})
+	c, _, err := lib.Cards.Create(ctx, library.DefaultLibrary, "later", "upload", library.Edit{Data: json.RawMessage(`{"name": "Later"}`), Source: "ui"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,11 +382,11 @@ func TestRestoreSecretsKeyMismatch(t *testing.T) {
 func TestRestoreRefusesOtherSchema(t *testing.T) {
 	assets, _, _ := source(t)
 	other := rebuild(t, assets, func(bodies map[string]string) {
-		editManifest(t, bodies, func(m *Manifest) { m.Schema = "9999_future.sql" })
+		editManifest(t, bodies, func(m *Manifest) { m.Schema, m.Version = "9999_future.sql", "1.4.0" })
 	})
 	tg := newTarget(t)
 	_, err := tg.restore(other, nil, false)
-	if err == nil || !strings.Contains(err.Error(), "another Innkeeper version") {
+	if err == nil || !strings.Contains(err.Error(), "made by Innkeeper 1.4.0") {
 		t.Fatalf("err = %v", err)
 	}
 	if tg.count(t, `SELECT count(*) FROM card`) != 0 {
@@ -606,6 +613,54 @@ func TestValidSHA(t *testing.T) {
 	for _, s := range []string{"", "abcd", strings.ToUpper(sha), sha + "0", filepath.Join("ab", sha[3:])} {
 		if validSHA(s) {
 			t.Errorf("accepted %q", s)
+		}
+	}
+}
+
+func TestRestoreKeepsLibraries(t *testing.T) {
+	pool, lib, o := setup(t)
+	ctx := context.Background()
+	if _, err := lib.RenameLibrary(ctx, library.DefaultLibrary, "Main"); err != nil {
+		t.Fatal(err)
+	}
+	archiveLib, err := lib.CreateLibrary(ctx, "Archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := lib.Cards.Create(ctx, archiveLib.ID, "gone", "upload", library.Edit{Data: json.RawMessage(`{"name": "Gone"}`), Source: "ui"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	col, err := lib.CreateCollection(ctx, archiveLib.ID, "Crew", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.AddToCollection(ctx, col.ID, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	assets := archive(t, pool, Assets, o)
+
+	for _, replace := range []bool{false, true} {
+		tg := newTarget(t)
+		if replace {
+			if _, err := tg.lib.CreateLibrary(ctx, "Archive"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tg.restore(assets, nil, replace); err != nil {
+			t.Fatalf("replace %v: %v", replace, err)
+		}
+		libs, err := tg.lib.Libraries(ctx)
+		if err != nil || len(libs) != 2 || libs[0].Name != "Main" || libs[1].ID != archiveLib.ID || libs[1].Name != "Archive" || libs[1].Cards != 1 {
+			t.Fatalf("replace %v: libraries = %+v, %v", replace, libs, err)
+		}
+		cols, err := tg.lib.Collections(ctx, archiveLib.ID)
+		if err != nil || len(cols) != 1 || cols[0].Cards != 1 {
+			t.Fatalf("replace %v: collections = %+v, %v", replace, cols, err)
+		}
+		next, err := tg.lib.CreateLibrary(ctx, "Later")
+		if err != nil || next.ID <= archiveLib.ID {
+			t.Fatalf("replace %v: next library = %+v, %v", replace, next, err)
 		}
 	}
 }

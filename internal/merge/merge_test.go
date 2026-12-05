@@ -284,6 +284,11 @@ func TestCompareMissingVsEmpty(t *testing.T) {
 		{`{}`, `{"tags": []}`, Same},
 		{`{"description": "Hi."}`, `{}`, LibraryOnly},
 		{`{}`, `{"tags": ["a"]}`, AppOnly},
+		// fields without a declared kind treat empty as absent too, as the content hash does
+		{`{}`, `{"group_only_greetings": []}`, Same},
+		{`{"x": null}`, `{}`, Same},
+		{`{"x": {}}`, `{}`, Same},
+		{`{"x": " a\r\nb "}`, `{"x": "a\nb"}`, Same},
 	}
 	for _, tt := range tests {
 		fs := compare(t, Card, tt.lib, tt.app, "")
@@ -323,4 +328,18 @@ func TestCompareDeleteVsModify(t *testing.T) {
 	if h := compare(t, Card, `{"name": "B"}`, `{}`, anc)[0].Hunks[0]; h.Status != Conflict {
 		t.Errorf("changed vs deleted = %+v", h)
 	}
+}
+
+func TestCompareProseIgnoresLineEndings(t *testing.T) {
+	lib := `{"description": "One.\n\nTwo.\n\nThree."}`
+	if c := changed(compare(t, Card, lib, `{"description": "One.\r\n\r\nTwo.\r\n\r\nThree."}`, "")); len(c) != 0 {
+		t.Errorf("CRLF only: changed = %v", c)
+	}
+	fs := compare(t, Card, lib, `{"description": "One.\r\n\r\nTwo!\r\n\r\nThree."}`, "")
+	c := changed(fs)
+	if len(c) != 1 || c["description#1"].Status != Conflict {
+		t.Fatalf("changed = %v", c)
+	}
+	// a same hunk keeps the library's own text, so binding writes no revision
+	jsonEq(t, hunk(t, fs, "description#0").Library, `"One.\n\n"`)
 }

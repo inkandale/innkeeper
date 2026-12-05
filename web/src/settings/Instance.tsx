@@ -1,12 +1,14 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, must } from "../api/client";
-import { pluginsQuery } from "../api/queries";
-import { useToast } from "../shell/Toasts";
+import { instancesQuery, librariesQuery, pluginsQuery } from "../api/queries";
+import { Loading } from "../shell/Loading";
+import { useLeaveGuard } from "../shell/useLeaveGuard";
 import { type InstanceInfo, type Plugin } from "./Plugins";
 import { Records } from "./Records";
-import { FormContext, pointerKey, SchemaForm, unpointerKey, type Schema } from "./SchemaForm";
+import { FormContext, orderedProperties, pointerKey, SchemaForm, shownWhen, unpointerKey, type Schema } from "./SchemaForm";
+import { toast } from "sonner";
 
 /** Instance adds an instance at /settings/plugins/:plugin/new and edits one at /settings/instances/:id. */
 export function Instance() {
@@ -19,7 +21,7 @@ export function Instance() {
   });
   const failed = plugins.error ?? inst.error;
   if (failed) return <p className="error">{failed.message}</p>;
-  if (plugins.isPending || (id !== undefined && inst.isPending)) return null;
+  if (plugins.isPending || (id !== undefined && inst.isPending)) return <Loading />;
   const name = inst.data?.plugin ?? pluginName;
   const plugin = plugins.data?.find((p) => p.name === name);
   if (!plugin) return <p className="error">No plugin named {name} is installed.</p>;
@@ -31,6 +33,24 @@ export function Instance() {
     </>
   );
 }
+
+const permissionLabels: Record<string, { label: string; hint: string }> = {
+  "library.read": { label: "Library access", hint: "Lets this plugin read your cards and lorebooks while it runs." },
+  "cards.push": { label: "Offer push", hint: "Lets this plugin open the push dialog. You still confirm each push." },
+  "cards.collect": { label: "Offer add to collection", hint: "Lets this plugin open the collection dialog. You still confirm." },
+  "cards.edit": {
+    label: "Offer edits to the open card",
+    hint: "Lets this plugin read the card open in the Forge, unsaved changes included, and send changes to its Review tab. You take or keep each one.",
+  },
+};
+
+/** permissionLabel names a permission's switch; the panel switch is named for the plugin's panel. */
+const permissionLabel = (p: string, plugin: Plugin) =>
+  p === "panel"
+    ? { label: `Show ${plugin.ui_title ?? plugin.title}`, hint: "Adds a bubble to the corner of every page that opens this panel." }
+    : permissionLabels[p];
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 /** canon is v as JSON with object keys sorted, so edits that move a key don't count as changes. */
 function canon(v: unknown): string {
@@ -52,7 +72,7 @@ const isTab = (s: Schema) => s.type === "object" && s.properties !== undefined;
 
 /** tabsOf splits a config schema: each top-level object is a tab, and the rest go on General. */
 function tabsOf(schema: Schema | undefined): { general: Schema; tabs: [string, Schema][] } {
-  const props = Object.entries(schema?.properties ?? {});
+  const props = orderedProperties(schema);
   return {
     general: { ...schema, properties: Object.fromEntries(props.filter(([, s]) => !isTab(s))) },
     tabs: props.filter(([, s]) => isTab(s)),
@@ -79,22 +99,58 @@ export function InstanceForm({
 }: {
   plugin: Plugin;
   instance?: InstanceInfo;
-  /** Runs after a save in place of going back to Settings. */
+  /** Runs after a save in place of staying on, or opening, the instance's page. */
   onSaved?: (saved: InstanceInfo) => void;
   cancelTo?: string;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const toast = useToast();
   const caps = plugin.capabilities ?? [];
   const [config, setConfig] = useState<unknown>(instance?.config ?? {});
   // What the form started from; a refetch mustn't make an untouched config look changed.
-  const [initial] = useState(() => canon(instance?.config ?? {}));
+  const [initial, setInitial] = useState(() => canon(instance?.config ?? {}));
   // Only typed secrets (a string) and removed ones (null) are sent.
   const [secrets, setSecrets] = useState<Record<string, string | null>>({});
-  const [libraryAccess, setLibraryAccess] = useState(instance?.library_access ?? false);
+  const stored = {
+    name: instance?.name ?? "",
+    owner: instance?.owner_subject ?? "",
+    grants: instance?.grants ?? [],
+    enrichOnChange: instance?.enrich_on_change ?? false,
+    syncLibrary: instance?.sync_library ?? 1,
+  };
+  const [name, setName] = useState(stored.name);
+  const [owner, setOwner] = useState(stored.owner);
+  const [grants, setGrants] = useState(stored.grants);
+  const [enrichOnChange, setEnrichOnChange] = useState(stored.enrichOnChange);
+  const [syncLibrary, setSyncLibrary] = useState(stored.syncLibrary);
+  const [created, setCreated] = useState<number>();
+  const libraries = useQuery(librariesQuery).data ?? [];
+  // A target app syncs with one library; with only one there's nothing to pick.
+  const syncs = !!instance && (caps.includes("push") || caps.includes("pull")) && libraries.length > 1;
   const schema = plugin.config as Schema | undefined;
   const { general, tabs } = tabsOf(schema);
+  const others = useQuery(instancesQuery).data?.filter((i) => i.plugin === plugin.name && i.id !== instance?.id) ?? [];
+  // A plugin may have one instance without a name; a singleton's never has one.
+  const named = plugin.multiple_instances === true;
+  const needsName = named && others.some((i) => !i.name);
+  const dirty =
+    canon(config ?? {}) !== initial ||
+    Object.keys(secrets).length > 0 ||
+    // Save trims these, so trailing spaces alone aren't a change.
+    (named && name.trim() !== stored.name) ||
+    (caps.includes("auth") && owner.trim() !== stored.owner) ||
+    !sameSet(grants, stored.grants) ||
+    enrichOnChange !== stored.enrichOnChange ||
+    syncLibrary !== stored.syncLibrary;
+  const discard = () => {
+    setConfig(JSON.parse(initial));
+    setSecrets({});
+    setName(stored.name);
+    setOwner(stored.owner);
+    setGrants(stored.grants);
+    setEnrichOnChange(stored.enrichOnChange);
+    setSyncLibrary(stored.syncLibrary);
+  };
   const [tab, setTab] = useState("general");
   const tabIds = ["general", ...tabs.map(([k]) => k)];
   // Arrow keys move between the tabs, selecting as they go.
@@ -136,10 +192,10 @@ export function InstanceForm({
   });
 
   const save = useMutation({
-    mutationFn: async (form: FormData) => {
-      const name = String(form.get("name")).trim();
+    mutationFn: async () => {
+      const trimmedName = named ? name.trim() : undefined;
       const cfg = (config ?? {}) as Record<string, unknown>;
-      const owner = caps.includes("auth") ? String(form.get("owner_subject") ?? "").trim() : undefined;
+      const trimmedOwner = caps.includes("auth") ? owner.trim() : undefined;
       const hasSecrets = Object.keys(secrets).length > 0;
       // For each override this edit set, the default it replaced, so the form can say when that default changes.
       const startedFrom = JSON.parse(initial) as unknown;
@@ -152,12 +208,12 @@ export function InstanceForm({
           await api.POST("/instances", {
             body: {
               plugin: plugin.name,
-              name,
+              name: trimmedName || undefined,
               config: cfg,
               default_bases,
               secrets: hasSecrets ? (secrets as Record<string, string>) : undefined,
-              owner_subject: owner || undefined,
-              library_access: libraryAccess || undefined,
+              owner_subject: trimmedOwner || undefined,
+              grants: grants.length ? grants : undefined,
             },
           }),
         );
@@ -167,12 +223,14 @@ export function InstanceForm({
         await api.PATCH("/instances/{id}", {
           params: { path: { id: instance.id } },
           body: {
-            name,
+            name: trimmedName,
             config: canon(cfg) !== initial ? cfg : undefined,
             default_bases: canon(cfg) !== initial ? default_bases : undefined,
             secrets: hasSecrets ? secrets : undefined,
-            owner_subject: owner !== undefined && owner !== (instance.owner_subject ?? "") ? owner : undefined,
-            library_access: libraryAccess !== (instance.library_access ?? false) ? libraryAccess : undefined,
+            owner_subject: trimmedOwner !== undefined && trimmedOwner !== stored.owner ? trimmedOwner : undefined,
+            grants: sameSet(grants, stored.grants) ? undefined : grants,
+            enrich_on_change: enrichOnChange !== stored.enrichOnChange ? enrichOnChange : undefined,
+            sync_library: syncLibrary !== instance.sync_library ? syncLibrary : undefined,
           },
         }),
       );
@@ -181,12 +239,21 @@ export function InstanceForm({
       qc.setQueryData(["instance", saved.id], saved);
       qc.invalidateQueries({ queryKey: ["instances"] });
       qc.invalidateQueries({ queryKey: ["plugin-defaults", plugin.name] });
-      toast({ text: `Saved ${saved.name}.` });
-      if (onSaved) onSaved(saved);
-      else navigate("/settings/plugins");
+      toast.success(`Saved ${saved.label}.`);
+      if (onSaved) return onSaved(saved);
+      if (!instance) return setCreated(saved.id);
+      // The rest of the baseline comes from the instance, which the cache update above refreshes.
+      setInitial(canon(saved.config ?? {}));
+      setSecrets({});
     },
     meta: { toast: false },
   });
+
+  const leaveGuard = useLeaveGuard(dirty && created === undefined);
+  // Opening the new instance waits for the render that lifts the guard.
+  useEffect(() => {
+    if (created !== undefined) navigate(`/settings/instances/${created}`);
+  }, [created, navigate]);
 
   const check = useMutation({
     mutationFn: async (id: number) => must(await api.POST("/instances/{id}/check", { params: { path: { id } } })),
@@ -199,11 +266,13 @@ export function InstanceForm({
   });
 
   return (
+    <>
+    {leaveGuard}
     <form
       className="instance-form"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(new FormData(e.currentTarget));
+        save.mutate();
       }}
       // A required field on a hidden tab would block the save without showing why, so open the first one's tab.
       onInvalidCapture={(e) => {
@@ -212,7 +281,7 @@ export function InstanceForm({
         if (panel) setTab(panel.id.replace("panel-", ""));
       }}
     >
-      <h2>{instance ? instance.name : `New ${plugin.name} instance`}</h2>
+      <h2>{instance ? instance.label : `Set up ${plugin.title}`}</h2>
       {instance?.broken_error && (
         <p className="error">
           Broken since {new Date(instance.broken_at ?? instance.updated_at).toLocaleString()}: {instance.broken_error}.
@@ -224,12 +293,22 @@ export function InstanceForm({
           Changing the owner, config, or secrets ends every login through this provider, including yours if you used it.
         </p>
       )}
-      <div className="form-field">
-        <label>
-          <span>Name</span>
-          <input className="input" name="name" required defaultValue={instance?.name} />
-        </label>
-      </div>
+      {named && (
+        <div className="form-field">
+          <label>
+            <span>Name</span>
+            <input
+              className="input"
+              name="name"
+              required={needsName}
+              placeholder={needsName ? undefined : plugin.name}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          {needsName && <p className="muted">Another {plugin.title} instance has no name, so this one needs one.</p>}
+        </div>
+      )}
       <FormContext.Provider value={helpers}>
         {tabs.length > 0 && (
           <div role="tablist" aria-label="Settings" className="instance-tabs" onKeyDown={(e) => arrow(e.key)}>
@@ -258,12 +337,15 @@ export function InstanceForm({
         >
           {schema && <SchemaForm schema={general} label="" value={config} onChange={setConfig} />}
           {(plugin.secrets ?? []).map((s) => {
+            const about = schema?.["x-secrets"]?.[s];
+            const configured = (config ?? {}) as Record<string, unknown>;
+            if (!shownWhen(about?.["x-when"], (k) => configured[k] ?? defs[`/${pointerKey(k)}`])) return null;
             const set = instance?.secrets?.includes(s) ?? false;
             const pending = secrets[s];
             return (
               <div className="form-field" key={s}>
                 <label>
-                  <span>{s}</span>
+                  <span>{about?.title ?? secretLabel(s)}</span>
                   <input
                     className="input"
                     type="password"
@@ -274,6 +356,7 @@ export function InstanceForm({
                     }
                   />
                 </label>
+                {about?.description && <small className="muted">{about.description}</small>}
                 <small className="muted">{pending === null ? "Removed when you save." : set ? "Set. Type to replace it." : "Not set."}</small>
                 {set && pending === undefined && (
                   <button type="button" className="button" aria-label={`Remove ${s}`} onClick={() => setSecrets((x) => ({ ...x, [s]: null }))}>
@@ -287,18 +370,50 @@ export function InstanceForm({
             <div className="form-field">
               <label>
                 <span>Owner subject</span>
-                <input className="input" name="owner_subject" defaultValue={instance?.owner_subject} />
+                <input className="input" name="owner_subject" value={owner} onChange={(e) => setOwner(e.target.value)} />
               </label>
-              <small className="muted">The login that becomes the owner. Leave empty for none.</small>
+              <small className="muted">Your user ID at this login provider (its subject claim). That login becomes the owner. Leave empty for none.</small>
             </div>
           )}
-          {caps.includes("action") && (
+          {syncs && (
+            <div className="form-field">
+              <label>
+                <span>Syncs with</span>
+                <select className="input" value={syncLibrary} onChange={(e) => setSyncLibrary(Number(e.target.value))}>
+                  {libraries.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <small className="muted">The library this app's syncs match its items against and import new ones into.</small>
+            </div>
+          )}
+          {(plugin.permissions ?? []).map((p) => {
+            const named = permissionLabel(p, plugin);
+            return (
+              <div className="form-field" key={p}>
+                <label className="check">
+                  <span>{named?.label ?? p}</span>
+                  <input
+                    type="checkbox"
+                    checked={grants.includes(p)}
+                    onChange={(e) => setGrants(e.target.checked ? [...grants, p] : grants.filter((g) => g !== p))}
+                  />
+                </label>
+                <small className="muted">{named?.hint}</small>
+              </div>
+            );
+          })}
+          {/* An existing instance shows its effective setting; new instances take the plugin's default. */}
+          {instance && caps.includes("enrich") && (
             <div className="form-field">
               <label className="check">
-                <span>Library access</span>
-                <input type="checkbox" checked={libraryAccess} onChange={(e) => setLibraryAccess(e.target.checked)} />
+                <span>Update cards as they change</span>
+                <input type="checkbox" checked={enrichOnChange} onChange={(e) => setEnrichOnChange(e.target.checked)} />
               </label>
-              <small className="muted">Lets actions that ask for it read your cards and lorebooks while they run.</small>
+              <small className="muted">Runs this on cards an import or an edit changes. It doesn't score older cards; start a run from the library for those.</small>
             </div>
           )}
           {Object.keys(plugin.settings_actions ?? {}).length > 0 && (
@@ -347,20 +462,38 @@ export function InstanceForm({
       {check.data && (check.data.ok ? <p>Works.</p> : <p className="error">Doesn't work: {check.data.error}</p>)}
       {check.error && <p className="error">{check.error.message}</p>}
       {save.error && <p className="error">{save.error.message}</p>}
-      <div className="actions">
+      <div className={dirty ? "actions unsaved" : "actions"}>
+        {dirty && (
+          <>
+            <span className="muted">Unsaved changes</span>
+            <button type="button" className="button" onClick={discard}>
+              Discard
+            </button>
+          </>
+        )}
+        {instance && (
+          <button type="button" className="button" title="Tests the saved settings. Save first to test your changes." disabled={check.isPending} onClick={() => check.mutate(instance.id)}>
+            Check
+          </button>
+        )}
         {/* Saving before the defaults load would leave out the bases of the overrides. */}
         <button className="button primary" disabled={save.isPending || defaults.isPending}>
           Save
         </button>
-        {instance && (
-          <button type="button" className="button" title="Tests the saved settings" disabled={check.isPending} onClick={() => check.mutate(instance.id)}>
-            Check
-          </button>
+        {!dirty && (
+          <Link className="button" to={cancelTo}>
+            Cancel
+          </Link>
         )}
-        <Link className="button" to={cancelTo}>
-          Cancel
-        </Link>
       </div>
     </form>
+    </>
   );
+}
+
+/** secretLabel turns a manifest's snake_case secret name into a label: api_key reads "API key". */
+export function secretLabel(name: string): string {
+  const words = name.split("_").map((w) => (["api", "id", "url"].includes(w) ? w.toUpperCase() : w));
+  const first = words[0] ?? "";
+  return [first.charAt(0).toUpperCase() + first.slice(1), ...words.slice(1)].join(" ");
 }

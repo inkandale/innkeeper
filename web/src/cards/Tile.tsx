@@ -1,14 +1,18 @@
+import type { MouseEvent as ClickEvent } from "react";
 import { Link } from "react-router";
 import { thumb } from "../api/client";
 import type { components } from "../api/schema";
-import { text } from "../card/draft";
+import { nsfw, text } from "../card/draft";
 import { Logo, type App } from "../sync/Logo";
 import { stateLabel } from "../sync/sync";
 import { Family } from "./Family";
 
 export type Hit = components["schemas"]["Hit"];
 type EnrichmentKey = components["schemas"]["EnrichmentKey"];
-export type Names = { instances: Map<number, string>; collections: Map<number, string>; logos: Map<number, App> };
+export type Names = { instances: Map<number, string>; collections: Map<number, string>; lorebooks: Map<number, string>; logos: Map<number, App> };
+/** Scorer is an enrich instance's keys and, for the top three scorers by priority, its medal. */
+export type Scorer = { keys: EnrichmentKey[]; medal?: (typeof medals)[number] };
+export const medals = ["gold", "silver", "bronze"] as const;
 
 export const badgeClass: Record<string, string> = {
   in_sync: "ok",
@@ -46,7 +50,7 @@ function Avatar({ hit, w }: { hit: Hit; w: 160 | 320 }) {
   const name = text(hit.fields.name);
   const avatar = text(hit.fields.avatar);
   if (!avatar) return <span className="avatar empty">{name.slice(0, 1)}</span>;
-  return <img className="avatar" src={thumb(avatar, w)} alt="" loading="lazy" />;
+  return <img className={nsfw(hit.tags) ? "avatar nsfw" : "avatar"} src={thumb(avatar, w)} alt="" loading="lazy" />;
 }
 
 type PickProps = { selected: boolean; locked: boolean; onPick: (shift: boolean) => void };
@@ -75,41 +79,66 @@ export function enrichmentText(value: unknown, range?: number[] | null): string 
   return String(value);
 }
 
-/** Score shows the card's value of the grid key, dimmed when it is about an older revision. */
-function Score({ hit, grid }: { hit: Hit; grid: EnrichmentKey }) {
-  const v = hit.enrichments?.[grid.key];
-  if (!v) return null;
-  const value = enrichmentText(v.value, grid.range);
-  const title = v.stale ? `${grid.label} ${value}, stale: from an older revision` : `${grid.label} ${value}`;
+type HitScore = NonNullable<Hit["score"]>;
+
+/** scoreLabel names a score by its key's label, or is undefined when its instance is no scorer. */
+function scoreLabel(v: HitScore, scorers: Map<number, Scorer>): string | undefined {
+  const key = scorers.get(v.instance)?.keys.find((k) => k.key === v.key);
+  if (!key) return undefined;
+  const label = `${key.label} ${enrichmentText(v.value, key.range)}`;
+  return v.stale ? `${label}, stale: from an older revision` : label;
+}
+
+/** Score shows the card's score on its instance's medal, dimmed when it is about an older revision; its title lists every scorer's value. */
+function Score({ hit, scorers }: { hit: Hit; scorers: Map<number, Scorer> }) {
+  const v = hit.score;
+  const s = v && scorers.get(v.instance);
+  const key = s?.keys.find((k) => k.key === v?.key);
+  if (!v || !s || !key) return null;
+  const value = enrichmentText(v.value, key.range);
+  const label = scoreLabel(v, scorers)!;
+  const others = (hit.scores ?? []).filter((o) => o.instance !== v.instance || o.key !== v.key).map((o) => scoreLabel(o, scorers));
+  const title = [label, ...others].filter(Boolean).join("\n");
   return (
-    <span className={["score", grid.type !== "score" && "text", v.stale && "stale"].filter(Boolean).join(" ")} role="img" aria-label={title} title={title}>
+    <span className={["score", s.medal, key.type !== "score" && "text", v.stale && "stale"].filter(Boolean).join(" ")} role="img" aria-label={label} title={title}>
+      {s.medal && <span aria-hidden="true">★ </span>}
       {value}
     </span>
   );
 }
 
-export function Tile({ hit, names, pick, grid }: { hit: Hit; names: Names; pick: PickProps; grid?: EnrichmentKey }) {
+type TileProps = { hit: Hit; names: Names; pick: PickProps; scorers: Map<number, Scorer>; open: boolean; onOpen: () => void };
+
+/** Tile is one card in the grid. A plain click opens its preview; a modified click keeps the link's own behavior, such as a new tab. */
+export function Tile({ hit, names, pick, scorers, open, onOpen }: TileProps) {
   const tags = hit.tags ?? [];
   const books = hit.lorebooks?.length ?? 0;
+  const creator = text(hit.fields.creator);
+  const preview = (e: ClickEvent) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onOpen();
+  };
   return (
-    <article className={pick.selected ? "tile selected" : "tile"}>
+    <article className={["tile", pick.selected && "selected", open && "open"].filter(Boolean).join(" ")}>
       <SelectBox hit={hit} pick={pick} />
-      <Link to={`/cards/${hit.id}`} className="tile-image">
+      <Link to={`/cards/${hit.id}`} className="tile-image" onClick={preview} aria-expanded={open}>
         <Avatar hit={hit} w={320} />
         <Badges hit={hit} names={names} />
-        {grid && <Score hit={hit} grid={grid} />}
+        <Score hit={hit} scorers={scorers} />
         {books > 0 && <span className="lorebooks" role="img" aria-label={`${books} ${books === 1 ? "lorebook" : "lorebooks"}`}>
             <span aria-hidden="true">📖</span> {books}
           </span>}
       </Link>
-      <Link to={`/cards/${hit.id}`} className="tile-name">
+      <Link to={`/cards/${hit.id}`} className="tile-name" onClick={preview} aria-expanded={open}>
         {text(hit.fields.name)}
       </Link>
+      {creator && <p className="tile-creator">@{creator}</p>}
       <Family kind="card" hit={hit} />
       <p className="tile-tags">
         {tags.slice(0, 3).map((t) => (
           <span key={t} className="tag">
-            {t}
+            #{t}
           </span>
         ))}
         {tags.length > 3 && <span className="tag more">+{tags.length - 3}</span>}

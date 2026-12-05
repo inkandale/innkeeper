@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/inkandale/innkeeper/internal/library"
 )
@@ -45,6 +47,29 @@ func TestSearchRoute(t *testing.T) {
 	e.call("POST", "/search", map[string]any{"filter": map[string]any{"bogus": 1}}, 422, nil)
 }
 
+func TestFacetSearchAnswersFromASampleThenFromExactCounts(t *testing.T) {
+	e := newEnv(t)
+	for range 30 {
+		e.createCard(`{"name": "C", "tags": ["all"]}`)
+	}
+	e.s.facets.sampleOver = 5
+	body := map[string]any{"facets": []string{"tags"}, "facets_only": true}
+	var res library.Results
+	e.call("POST", "/cards/search", body, 200, &res)
+	if res.Facets == nil || !res.Facets.Approximate {
+		t.Fatalf("first answer = %+v, want sampled counts", res.Facets)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for res.Facets.Approximate && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		res = library.Results{}
+		e.call("POST", "/cards/search", body, 200, &res)
+	}
+	if res.Facets.Approximate || len(res.Facets.Tags) != 1 || res.Facets.Tags[0].Cards != 30 {
+		t.Fatalf("answer after the recount = %+v, want exact counts", res.Facets)
+	}
+}
+
 func TestSearchLorebooksRoute(t *testing.T) {
 	e := newEnv(t)
 	var forge, sea entityResult
@@ -67,4 +92,33 @@ func TestSearchLorebooksRoute(t *testing.T) {
 		t.Fatalf("all = %+v", res)
 	}
 	e.call("POST", "/lorebooks/search", map[string]any{"facets": []string{"tags"}}, 400, nil)
+}
+
+func TestSemanticSearchRanksByMeaning(t *testing.T) {
+	e := newEnrichEnv(t, vectorCfg)
+	e.call("PATCH", "/settings", map[string]any{"vector_instance": e.instID}, 200, nil)
+	near, far := e.card("Brakka", "abcdefg"), e.card("Lia", "a")
+	e.evaluate(e.instID, near, far)
+
+	// The fake embeds the query "abcdef" as [6, 1]: nearer [7, 1] than [1, 1].
+	var res library.Results
+	e.call("POST", "/cards/search", map[string]any{"text": "abcdef", "semantic": true}, 200, &res)
+	if len(res.Hits) != 2 || res.Hits[0].ID != near || res.Hits[1].ID != far {
+		t.Fatalf("hits = %+v", res.Hits)
+	}
+	e.call("POST", "/cards/search", map[string]any{"text": "abc", "semantic": true, "sort": "name"}, 400, nil)
+	e.call("POST", "/lorebooks/search", map[string]any{"text": "abc", "semantic": true}, 400, nil)
+}
+
+func TestSemanticSearchWithoutAVectorInstanceIs409(t *testing.T) {
+	e := newEnv(t)
+	e.call("POST", "/cards/search", map[string]any{"text": "abc", "semantic": true}, 409, nil)
+}
+
+func TestSemanticSearchWhenTheSavedInstanceStopsOfferingVectorQueryIs409(t *testing.T) {
+	e := newEnrichEnv(t, vectorCfg)
+	e.call("PATCH", "/settings", map[string]any{"vector_instance": e.instID}, 200, nil)
+	e.card("Brakka", "abc")
+	e.call("PATCH", fmt.Sprintf("/instances/%d", e.instID), map[string]any{"config": map[string]any{"vectors": true}}, 200, nil)
+	e.call("POST", "/cards/search", map[string]any{"text": "abc", "semantic": true}, 409, nil)
 }

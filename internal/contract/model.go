@@ -2,7 +2,6 @@ package contract
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -53,10 +52,11 @@ type oaiChunk struct {
 	Choices []oaiChoice `json:"choices"`
 }
 
-// modelServer is a fake OpenAI-compatible chat API. It streams each reply in
-// two chunks, calls the first tool of the first request that offers tools,
-// and checks the first request that answers that call. After holdNext, the
-// next request gets one chunk, then waits for its client to go away.
+// modelServer is a fake OpenAI-compatible chat and embeddings API. It streams
+// each chat reply in two chunks, calls the first tool of the first request that
+// offers tools, and checks the first request that answers that call. After
+// holdNext, the next chat request gets one chunk, then waits for its client to
+// go away. Embeddings are [length, 1] per input.
 type modelServer struct {
 	*httptest.Server
 	// holding is closed when the held request has had its chunk; ended
@@ -75,11 +75,14 @@ type modelServer struct {
 func newModelServer() *modelServer {
 	s := &modelServer{holding: make(chan struct{}), ended: make(chan struct{}), stop: make(chan struct{})}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			s.chat(w, r)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/embeddings"):
+			s.embed(w, r)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		s.chat(w, r)
 	}))
 	return s
 }
@@ -102,14 +105,19 @@ func (s *modelServer) requestCount() int {
 	return s.requests
 }
 
+// offeredTools reports whether any chat request offered tools.
+func (s *modelServer) offeredTools() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toolName != ""
+}
+
 // toolRoundTrip reports why the model's tool call didn't come back with its
 // result, or nil once it did.
 func (s *modelServer) toolRoundTrip() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.toolName == "":
-		return errors.New("no request to the model offered tools")
 	case !s.answered:
 		return fmt.Errorf("the model called %s, but no later request answered the call", s.toolName)
 	}
@@ -198,4 +206,36 @@ func writeChunk(w http.ResponseWriter, d oaiDelta, finishReason *string) {
 func finish(w http.ResponseWriter, reason string) {
 	writeChunk(w, oaiDelta{}, &reason)
 	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// embed answers an OpenAI embeddings request with [length, 1] per input.
+func (s *modelServer) embed(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string          `json:"model"`
+		Input json.RawMessage `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// OpenAI accepts a single string or a list.
+	var inputs []string
+	var one string
+	if json.Unmarshal(req.Input, &one) == nil {
+		inputs = []string{one}
+	} else if err := json.Unmarshal(req.Input, &inputs); err != nil {
+		http.Error(w, "input must be a string or a list of strings", http.StatusBadRequest)
+		return
+	}
+	type datum struct {
+		Object    string    `json:"object"`
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	}
+	data := make([]datum, len(inputs))
+	for i, in := range inputs {
+		data[i] = datum{Object: "embedding", Index: i, Embedding: []float32{float32(len(in)), 1}}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data, "model": req.Model})
 }

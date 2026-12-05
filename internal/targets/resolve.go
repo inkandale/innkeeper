@@ -174,9 +174,14 @@ func (rs *resolver) item(ctx context.Context, k kind, r Resolution) (ResolveResu
 		return done, nil
 	}
 	s := rs.s
-	inst, info, err := s.describePull(ctx, k, r.InstanceID)
+	inst, info, it, imported, err := s.importedItem(ctx, rs.tx, k, r.InstanceID, r.RemoteID, r.CardID)
 	if err != nil {
 		return res, err
+	}
+	if !imported {
+		if inst, info, err = s.describePull(ctx, k, r.InstanceID); err != nil {
+			return res, err
+		}
 	}
 	rinfo := reconcileInfo(info)
 	id := r.CardID
@@ -192,9 +197,10 @@ func (rs *resolver) item(ctx context.Context, k kind, r Resolution) (ResolveResu
 		}
 	}
 	stale := &staleItem{k: k, instanceID: r.InstanceID, remoteID: r.RemoteID, id: id}
-	it, err := s.readItem(ctx, k, inst, rinfo, r.RemoteID, true)
-	if err != nil {
-		return res, err
+	if !imported {
+		if it, err = s.readItem(ctx, k, inst, rinfo, r.RemoteID, true); err != nil {
+			return res, err
+		}
 	}
 	if it.avatarErr != nil {
 		return res, fmt.Errorf("app avatar: %w", it.avatarErr)
@@ -233,7 +239,7 @@ func (rs *resolver) item(ctx context.Context, k kind, r Resolution) (ResolveResu
 		// differs, and this app keeps it.
 		r.Choices, r.Default, r.AcceptedHash = nil, merge.ChooseKeepInApp, ""
 	}
-	bound, err := rs.bind(ctx, k, info, rinfo, it, r, id, inst.Manifest.Has("push"))
+	bound, err := rs.bind(ctx, k, info, rinfo, it, r, id, inst.Manifest.Has(protocol.CapabilityPush))
 	if r.Action == "import" && errors.Is(err, ErrBound) {
 		// A new card can only clash on the item: a concurrent import bound it first.
 		return res, stale
@@ -331,10 +337,10 @@ func (rs *resolver) suggested(ctx context.Context, inst pluginhost.Instance, inf
 	}
 	opt := item.Suggested
 	if opt == nil {
-		opt = &Option{Action: "skip"}
+		opt = &ResolveOption{Action: "skip"}
 		// An item the app can't give back gets only skip, as in Reconcile.
 		if b, ok := rs.index.byRemote[remoteID]; ok && item.Verdict != VerdictError {
-			opt = &Option{Action: "bind", CardID: b.entityID}
+			opt = &ResolveOption{Action: "bind", CardID: b.entityID}
 		}
 	}
 	n := Resolution{RemoteID: remoteID, Action: opt.Action, AppHash: item.AppHash, BindingID: item.BindingID}
@@ -381,6 +387,10 @@ func (rs *resolver) importItem(ctx context.Context, k kind, inst pluginhost.Inst
 			return 0, 0, stale
 		}
 	}
+	lib, err := s.syncLibrary(ctx, inst)
+	if err != nil {
+		return 0, 0, err
+	}
 	plugin := inst.Manifest.Name
 	provenance, source := plugin+":"+remoteID, "plugin:"+plugin
 	if !k.isLorebook() {
@@ -402,10 +412,10 @@ func (rs *resolver) importItem(ctx context.Context, k kind, inst pluginhost.Inst
 				return 0, 0, ctx.Err()
 			}
 		}
-		rev, err := s.lib.ImportCardTx(ctx, rs.tx, provenance, source, card, it.avatar, bookSources)
+		rev, err := s.lib.ImportCardTx(ctx, rs.tx, lib, provenance, source, card, it.avatar, bookSources)
 		return rev.EntityID, rev.ID, err
 	}
-	_, rev, err := s.lib.Lorebooks.CreateFromNameTx(ctx, rs.tx, cmp.Or(it.name, "lorebook"), provenance,
+	_, rev, err := s.lib.Lorebooks.CreateFromNameTx(ctx, rs.tx, lib, cmp.Or(it.name, "lorebook"), provenance,
 		library.Edit{Data: it.raw, Source: source, Message: "Imported"})
 	return rev.EntityID, rev.ID, err
 }
@@ -418,9 +428,13 @@ func (rs *resolver) exactMatch(ctx context.Context, k kind, inst pluginhost.Inst
 		fmt.Sprintf("import %s %s", k.Name, it.name)); err != nil {
 		return indexEntry{}, false, err
 	}
-	ents, err := rs.s.loadEntries(ctx, k, inst, info, `e.archived_at IS NULL
+	lib, err := rs.s.syncLibrary(ctx, inst)
+	if err != nil {
+		return indexEntry{}, false, err
+	}
+	ents, err := rs.s.loadEntries(ctx, k, inst, info, `e.archived_at IS NULL AND e.library_id = $4
 		AND coalesce(r.overrides -> $1 ->> 'name', r.data ->> 'name') = $2
-		AND NOT EXISTS (SELECT 1 FROM binding WHERE instance_id = $3 AND `+k.FK+` = e.id)`, it.name, instanceID)
+		AND NOT EXISTS (SELECT 1 FROM binding WHERE instance_id = $3 AND `+k.FK+` = e.id AND NOT imported)`, it.name, instanceID, lib)
 	if err != nil {
 		return indexEntry{}, false, err
 	}
@@ -474,7 +488,7 @@ func (rs *resolver) bind(ctx context.Context, k kind, info, rinfo protocol.Targe
 	if err != nil {
 		return res, err
 	}
-	cb, err := rs.entityBinding(ctx, k, r.InstanceID, id, r.RemoteID)
+	cb, err := rs.entityBinding(ctx, k, r.InstanceID, id, r.RemoteID, it.imported)
 	if err != nil {
 		return res, err
 	}
@@ -507,7 +521,7 @@ func (rs *resolver) bind(ctx context.Context, k kind, info, rinfo protocol.Targe
 	}
 	if plan.revise {
 		rev, err := s.lib.Entities(k.Kind).UpdateTx(ctx, rs.tx, id, head.id, library.Edit{Data: plan.base,
-			AvatarBlob: plan.avatar, Overrides: plan.overrides, Source: "reconcile", Message: "Reconcile with " + named.Name})
+			AvatarBlob: plan.avatar, Overrides: plan.overrides, Source: "reconcile", Message: "Reconcile with " + named.Label})
 		if err != nil {
 			return res, err
 		}
@@ -628,13 +642,14 @@ type entityBinding struct {
 	push                      bool
 }
 
-// entityBinding reads the entity's binding on the instance, and fails with
-// ErrBound if it binds a different app item that isn't missing.
+// entityBinding reads the entity's binding on the instance, its import
+// binding when imported, and fails with ErrBound if it binds a different app
+// item that isn't missing.
 func (rs *resolver) entityBinding(ctx context.Context, k kind, instanceID, id int64,
-	remoteID string) (entityBinding, error) {
+	remoteID string, imported bool) (entityBinding, error) {
 	var b entityBinding
 	err := rs.tx.QueryRow(ctx, `SELECT id, remote_id, remote_state, accepted_hash, push FROM binding
-		WHERE instance_id = $1 AND `+k.FK+` = $2`, instanceID, id).
+		WHERE instance_id = $1 AND `+k.FK+` = $2 AND imported = $3`, instanceID, id, imported).
 		Scan(&b.id, &b.remoteID, &b.state, &b.accepted, &b.push)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return b, err
@@ -806,7 +821,7 @@ func (rs *resolver) saveBinding(ctx context.Context, k kind, r Resolution, id in
 	// Stored as Check compares it, "" for none, so the next check finds it accepted.
 	var avatar *string
 	if !push {
-		key, err := rs.s.avatarKey(ctx, appAvatar)
+		key, err := rs.s.lib.AvatarKey(ctx, appAvatar)
 		if err != nil {
 			return 0, err
 		}
@@ -816,7 +831,8 @@ func (rs *resolver) saveBinding(ctx context.Context, k kind, r Resolution, id in
 	var err error
 	if bindingID != 0 {
 		_, err = rs.tx.Exec(ctx, `UPDATE binding SET remote_id = $2, remote_state = 'unchanged', accepted_data = $3,
-				accepted_hash = $4, seen_data = NULL, checked_at = now(), version = version + 1,
+				accepted_hash = $4, accepted_created = seen_created, seen_data = NULL, seen_avatar = NULL, seen_created = NULL,
+				checked_at = now(), version = version + 1,
 				avatar_hash = $5, check_failures = 0, check_error = NULL
 			WHERE id = $1`, bindingID, r.RemoteID, accepted, acceptedHash, avatar)
 	} else {

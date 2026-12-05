@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Source is a site an item was published on.
@@ -48,7 +47,7 @@ func (s *Entities) AddSource(ctx context.Context, id int64, src Source) (Source,
 	}
 	rows, err := s.pool.Query(ctx, `INSERT INTO `+s.k.SourceTable+` (`+s.k.FK+`, kind, ref, external_id, url, linked_by)
 		VALUES ($1, $2, $3, nullif($4, ''), nullif($5, ''), 'owner')
-		ON CONFLICT (`+s.k.FK+`, kind, ref) DO UPDATE SET linked_by = 'owner', removed_at = NULL,
+		ON CONFLICT (`+s.k.FK+`, kind, ref) DO UPDATE SET linked_by = 'owner', removed_at = NULL, gone_at = NULL,
 			external_id = coalesce(EXCLUDED.external_id, `+s.k.SourceTable+`.external_id),
 			url = coalesce(EXCLUDED.url, `+s.k.SourceTable+`.url)
 		RETURNING `+sourceCols, id, src.Kind, src.Ref, src.ExternalID, src.URL)
@@ -130,9 +129,7 @@ func (l *Library) Detected(ctx context.Context, it DetectItem, srcs []Source) er
 	})
 }
 
-func (s *Entities) recordSources(ctx context.Context, q interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, id int64, srcs []Source) error {
+func (s *Entities) recordSources(ctx context.Context, q execer, id int64, srcs []Source) error {
 	// An existing row is left as is on purpose, so detection never overwrites what the owner set.
 	for _, src := range srcs {
 		_, err := q.Exec(ctx, `INSERT INTO `+s.k.SourceTable+` (`+s.k.FK+`, kind, ref, external_id, url, linked_by)

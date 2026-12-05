@@ -56,7 +56,7 @@ func openServices(ctx context.Context, log *slog.Logger, maxConnsAtLeast int) (*
 	if err != nil {
 		return nil, err
 	}
-	pool, err := openDB(ctx, maxConnsAtLeast)
+	pool, err := openDB(ctx, log, maxConnsAtLeast)
 	if err != nil {
 		return nil, err
 	}
@@ -73,24 +73,26 @@ func openServices(ctx context.Context, log *slog.Logger, maxConnsAtLeast int) (*
 
 func (s *services) close() { s.pool.Close() }
 
-// createBuiltinSites gives a new server its built-in sites instances, and
-// detects what was queued while it had none. The api and worker both run it,
-// so either one starting first is enough.
-func (s *services) createBuiltinSites(ctx context.Context, log *slog.Logger) error {
-	n, err := s.registry.CreateBuiltinSites(ctx)
+// ensureSingletons creates the instances singleton plugins need, and detects
+// sources if a sites plugin got one. The api and worker both run it, so
+// either one starting first is enough.
+func (s *services) ensureSingletons(ctx context.Context, log *slog.Logger) error {
+	created, err := s.registry.EnsureSingletons(ctx)
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		log.Info("created built-in sites instances", "count", n)
-		importer.EnqueueDetect(ctx, jobs.New(s.pool), log)
+	if len(created) > 0 {
+		log.Info("created singleton plugin instances", "plugins", created)
 	}
+	importer.EnqueueDetectForSites(ctx, jobs.New(s.pool), s.registry, log, created...)
 	return nil
 }
 
 // openDB connects to INNKEEPER_DATABASE_URL and migrates the schema. The pool's
 // MaxConns is raised to at least maxConnsAtLeast; 0 keeps the URL's setting.
-func openDB(ctx context.Context, maxConnsAtLeast int) (*pgxpool.Pool, error) {
+// JIT is off and statements stop after 15 minutes unless the URL sets jit or
+// statement_timeout.
+func openDB(ctx context.Context, log *slog.Logger, maxConnsAtLeast int) (*pgxpool.Pool, error) {
 	url := os.Getenv("INNKEEPER_DATABASE_URL")
 	if url == "" {
 		return nil, errors.New("INNKEEPER_DATABASE_URL is not set")
@@ -102,6 +104,14 @@ func openDB(ctx context.Context, maxConnsAtLeast int) (*pgxpool.Pool, error) {
 	if cfg.MaxConns < int32(maxConnsAtLeast) {
 		cfg.MaxConns = int32(maxConnsAtLeast)
 	}
+	// Compiling a search's plan can take longer than running it.
+	if _, ok := cfg.ConnConfig.RuntimeParams["jit"]; !ok {
+		cfg.ConnConfig.RuntimeParams["jit"] = "off"
+	}
+	// A bad plan fails instead of holding the database for hours.
+	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
+		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "15min"
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -109,6 +119,12 @@ func openDB(ctx context.Context, maxConnsAtLeast int) (*pgxpool.Pool, error) {
 	if err := db.Migrate(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := db.EnableVectors(ctx, pool); errors.Is(err, db.ErrNoVectors) {
+		log.Warn("vector features are off; install pgvector, or have an admin run CREATE EXTENSION vector, then restart", "err", err)
+	} else if err != nil {
+		pool.Close()
+		return nil, err
 	}
 	return pool, nil
 }

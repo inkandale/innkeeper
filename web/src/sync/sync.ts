@@ -19,6 +19,18 @@ export type Candidate = {
   conflicts: number;
   bound_to?: string;
 };
+/** statusLabel is a sync verdict, or an auto-applied one, in the owner's words. */
+export const statusLabel: Record<string, string> = {
+  bound: "Bound",
+  exact: "Same as a library card",
+  likely: "Probably a library card",
+  new: "Not in the library",
+  error: "Couldn't read",
+  auto_bound: "Bound automatically",
+  auto_imported: "Imported automatically",
+  auto_pulled: "App edits brought in",
+};
+
 export type Item = {
   remote_id: string;
   name: string;
@@ -32,6 +44,7 @@ export type Item = {
   lorebooks?: Item[];
   auto_bound?: boolean;
   auto_imported?: boolean;
+  auto_pulled?: boolean;
 };
 export type Snapshot = {
   params: { instance_id: number };
@@ -48,6 +61,16 @@ export type Row = { kind: Kind; item: Item };
 export function snapshotOf(job: { status: string; progress: unknown } | undefined): Snapshot | undefined {
   const p = job?.status === "succeeded" ? job.progress : undefined;
   return p && typeof p === "object" && "params" in p ? (p as Snapshot) : undefined;
+}
+
+/** findItem is the snapshot's app item of kind with remoteId; a world book may be nested under a character. */
+export function findItem(s: Snapshot, kind: Kind, remoteId: string): Item | undefined {
+  for (const r of rows(s)) {
+    if (r.kind === kind && r.item.remote_id === remoteId) return r.item;
+    const nested = kind === "lorebook" ? r.item.lorebooks?.find((b) => b.remote_id === remoteId) : undefined;
+    if (nested) return nested;
+  }
+  return undefined;
 }
 
 /** rows lists a snapshot's characters, then its world books no character links to. */
@@ -159,14 +182,19 @@ export function reviewPath(
 
 /** reviewable changes open Review; the others are pushed again, unbound, ignored, or only shown. */
 export const reviewable = (c: AppChange) =>
-  c.state === "differs" || c.state === "both_changed" || c.state === "new" || c.state === "ahead" || c.state === "update";
+  c.state === "differs" || c.state === "both_changed" || c.state === "remote_changed" || c.state === "new" || c.state === "ahead" || c.state === "update";
 
-/** QueueChange is a queue entry with its row's card or lorebook, which Review compares with when there's no snapshot. */
-type QueueChange = AppChange & { card_id?: number; lorebook_id?: number };
+/**
+ * QueueChange is a queue entry with its row's kind and card or lorebook, which Review compares with when there's no
+ * snapshot. Kind defaults to the one the IDs imply.
+ */
+type QueueChange = AppChange & { kind?: Kind; card_id?: number; lorebook_id?: number };
 
 /** queueReviews lists the queue's reviewable entries in order. */
-export const queueReviews = (rows: { card_id?: number; lorebook_id?: number; apps: AppChange[] | null }[]): QueueChange[] =>
-  rows.flatMap((r) => (r.apps ?? []).filter(reviewable).map((c) => ({ ...c, card_id: r.card_id, lorebook_id: r.lorebook_id })));
+export const queueReviews = (rows: { kind?: Kind; card_id?: number; lorebook_id?: number; apps: AppChange[] | null }[]): QueueChange[] =>
+  rows.flatMap((r) =>
+    (r.apps ?? []).filter(reviewable).map((c) => ({ ...c, kind: r.kind, card_id: r.card_id, lorebook_id: r.lorebook_id })),
+  );
 
 /** stateLabel names a binding or queue state from the library's side. */
 export const stateLabel = (s: string) =>
@@ -194,18 +222,29 @@ export function changesPath(f: ChangesFilter = {}): string {
  * copy, which would keep the library's side of every difference unasked. A source update compares three ways with its
  * card or lorebook.
  */
-export const changePath = (c: QueueChange, f: ChangesFilter = {}) =>
-  c.state === "update"
-    ? reviewPath(c.instance_id, c.lorebook_id ? "lorebook" : "card", c.remote_id ?? "", { card: c.lorebook_id ?? c.card_id, queue: 1, ...f })
-    : reviewPath(
-        c.instance_id,
-        "card",
-        c.remote_id ?? "",
-        c.state === "ahead" ? { card: c.card_id, base: "none", queue: 1, ...f } : { job: c.job_id ?? 0, queue: 1, ...f },
-      );
+export const changePath = (c: QueueChange, f: ChangesFilter = {}) => {
+  const kind = c.kind ?? (c.lorebook_id ? "lorebook" : "card");
+  const card = c.lorebook_id ?? c.card_id;
+  const params =
+    c.state === "update" ? { card, queue: 1, ...f }
+    : c.state === "ahead" ? { card, base: "none", queue: 1, ...f }
+    : { job: c.job_id ?? 0, queue: 1, ...f };
+  return reviewPath(c.instance_id, kind, c.remote_id ?? "", params);
+};
 
 /** needsYou counts an app's changes that need a decision, from GET /sync/changes counts. */
-export const needsYou = (c: Record<string, number> = {}) => (c.differs ?? 0) + (c.both_changed ?? 0) + (c.error ?? 0) + (c.new ?? 0);
+export const needsYou = (c: Record<string, number> = {}) => (c.differs ?? 0) + (c.both_changed ?? 0) + (c.remote_changed ?? 0) + (c.error ?? 0) + (c.new ?? 0);
+
+/** sourceChanges counts a followed site source's changes, from GET /sync/changes counts. */
+export const sourceChanges = (c: Record<string, number> = {}) => (c.update ?? 0) + (c.missing ?? 0) + (c.error ?? 0);
+
+/** waitingOnYou sums what the Sync page asks about: needsYou over the target apps, sourceChanges over the followed sources. */
+export function waitingOnYou(counts: Record<string, Record<string, number>>, targets: number[], follows: Iterable<number>): number {
+  let n = 0;
+  for (const i of targets) n += needsYou(counts[String(i)]);
+  for (const i of follows) n += sourceChanges(counts[String(i)]);
+  return n;
+}
 
 export type Counts = Record<"in_sync" | "ahead" | "drifted" | "missing" | "cant_check" | "bound", number>;
 
@@ -229,6 +268,7 @@ export function pushSummary(c: BulkPreview): string {
     [c.in_sync, "in sync"],
     [c.cant_check, "can't check"],
     [c.drifted, "drifted (pushing overwrites their app edits)"],
+    [c.blocked, "blocked by rules (not pushed)"],
   ];
   return parts
     .filter(([n]) => n > 0)
@@ -242,9 +282,23 @@ export type Run = { op: "same" | "del" | "ins"; text: string };
 const words = (s: string) => s.match(/\s*\S+\s*/g) ?? (s ? [s] : []);
 
 /** wordDiff lines up two texts word by word: same runs, then what only the library (del) or the app (ins) has. */
-export function wordDiff(library: string, app: string): Run[] {
-  const a = words(library);
-  const b = words(app);
+export const wordDiff = (library: string, app: string) => tokenDiff(words(library), words(app));
+
+// Each line keeps its newline, so a run's text splits back into the lines it holds.
+const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+/g) ?? [];
+
+/** lineCounts counts the lines removed from before and added in after, as git diff --numstat does. */
+export function lineCounts(before: string, after: string): { removed: number; added: number } {
+  const counts = { removed: 0, added: 0 };
+  for (const r of tokenDiff(lines(before), lines(after))) {
+    if (r.op === "del") counts.removed += lines(r.text).length;
+    if (r.op === "ins") counts.added += lines(r.text).length;
+  }
+  return counts;
+}
+
+/** tokenDiff lines up two token lists, merging neighbors with the same op into one run. */
+function tokenDiff(a: string[], b: string[]): Run[] {
   const w = b.length + 1;
   // ponytail: O(n·m) LCS table; fine for one hunk, switch to Myers if hunks grow to whole fields.
   const lcs = new Int32Array((a.length + 1) * w);

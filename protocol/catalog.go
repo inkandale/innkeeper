@@ -10,19 +10,15 @@ import (
 	"time"
 )
 
-// The catalog capability serves a collection of cards and lorebooks the
-// owner searches and adopts from. catalog.similar and catalog.ingest are
-// optional; catalog.describe says whether the plugin answers them.
+// The catalog capability serves a remote collection of cards and lorebooks
+// the owner searches without storing it.
 const (
 	MethodCatalogDescribe = "catalog.describe"
 	MethodCatalogSearch   = "catalog.search"
 	MethodCatalogGet      = "catalog.get"
-	MethodCatalogSimilar  = "catalog.similar"
-	MethodCatalogIngest   = "catalog.ingest"
 )
 
-// Item kinds the core can adopt. A catalog may declare others, which a later
-// core may adopt.
+// Item kinds the library holds. A catalog may declare others.
 const (
 	KindCard     = "card"
 	KindLorebook = "lorebook"
@@ -52,23 +48,15 @@ type CatalogInfo struct {
 	Kinds   []string        `json:"kinds"`
 	Filters []CatalogFilter `json:"filters"`
 	// Sorts are the orders search accepts. The first is the default.
-	Sorts   []CatalogOption `json:"sorts"`
-	Ingest  bool            `json:"ingest"`
-	Similar bool            `json:"similar"`
+	Sorts []Option `json:"sorts"`
 }
 
 // CatalogFilter is one filter search accepts. Only an enum has Options.
 type CatalogFilter struct {
-	Name    string          `json:"name"`
-	Label   string          `json:"label"`
-	Type    string          `json:"type"`
-	Options []CatalogOption `json:"options,omitempty"`
-}
-
-// CatalogOption is an enum filter's value or a sort order.
-type CatalogOption struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Name    string   `json:"name"`
+	Label   string   `json:"label"`
+	Type    string   `json:"type"`
+	Options []Option `json:"options,omitempty"`
 }
 
 // Validate reports every problem with the description at once.
@@ -77,7 +65,7 @@ func (c CatalogInfo) Validate() error {
 	if len(c.Kinds) == 0 {
 		errs = append(errs, errors.New("kinds is empty"))
 	}
-	errs = append(errs, uniqueKeys("kind", c.Kinds)...)
+	errs = append(errs, unique("kind", c.Kinds, matches(keyPattern))...)
 	names := make([]string, len(c.Filters))
 	for i, f := range c.Filters {
 		names[i] = f.Name
@@ -92,7 +80,7 @@ func (c CatalogInfo) Validate() error {
 		}
 		errs = append(errs, checkOptions("filter "+f.Name+" option", f.Options)...)
 	}
-	errs = append(errs, uniqueKeys("filter", names)...)
+	errs = append(errs, unique("filter", names, matches(keyPattern))...)
 	if len(c.Sorts) == 0 {
 		errs = append(errs, errors.New("sorts is empty"))
 	}
@@ -100,35 +88,16 @@ func (c CatalogInfo) Validate() error {
 	return errors.Join(errs...)
 }
 
-// uniqueKeys wants each key in lowercase snake_case and listed once.
-func uniqueKeys(what string, keys []string) []error {
+func checkOptions(what string, opts []Option) []error {
 	var errs []error
-	seen := map[string]bool{}
-	for _, k := range keys {
-		if !keyPattern.MatchString(k) {
-			errs = append(errs, fmt.Errorf("%s %q must be lowercase snake_case", what, k))
-		}
-		if seen[k] {
-			errs = append(errs, fmt.Errorf("%s %q listed twice", what, k))
-		}
-		seen[k] = true
-	}
-	return errs
-}
-
-func checkOptions(what string, opts []CatalogOption) []error {
-	var errs []error
-	seen := map[string]bool{}
-	for _, o := range opts {
+	values := make([]string, len(opts))
+	for i, o := range opts {
+		values[i] = o.Value
 		if o.Value == "" || o.Label == "" {
 			errs = append(errs, fmt.Errorf("%s %q needs a value and a label", what, o.Value))
 		}
-		if seen[o.Value] {
-			errs = append(errs, fmt.Errorf("%s %q listed twice", what, o.Value))
-		}
-		seen[o.Value] = true
 	}
-	return errs
+	return append(errs, unique(what, values, nil)...)
 }
 
 // CatalogSearchParams asks for one page of items. Every field is optional:
@@ -171,7 +140,7 @@ func (c CatalogInfo) CheckSearch(p CatalogSearchParams) error {
 	if p.Kind != "" && !slices.Contains(c.Kinds, p.Kind) {
 		errs = append(errs, fmt.Errorf("kind %q is not declared", p.Kind))
 	}
-	if p.Sort != "" && !slices.ContainsFunc(c.Sorts, func(o CatalogOption) bool { return o.Value == p.Sort }) {
+	if p.Sort != "" && !slices.ContainsFunc(c.Sorts, func(o Option) bool { return o.Value == p.Sort }) {
 		errs = append(errs, fmt.Errorf("sort %q is not declared", p.Sort))
 	}
 	if p.Page.Size < 0 || p.Page.Size > MaxCatalogPage {
@@ -196,7 +165,7 @@ func (f CatalogFilter) check(raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &s); err != nil || s == "" {
 			return errors.New("want a non-empty string")
 		}
-		if f.Type == FilterEnum && !slices.ContainsFunc(f.Options, func(o CatalogOption) bool { return o.Value == s }) {
+		if f.Type == FilterEnum && !slices.ContainsFunc(f.Options, func(o Option) bool { return o.Value == s }) {
 			return fmt.Errorf("%q is not one of its options", s)
 		}
 	case FilterDateRange:
@@ -294,7 +263,7 @@ type CatalogSearchResult struct {
 }
 
 // CatalogGetParams asks for one version of an item, the latest if Version is
-// empty. Avatar asks for its image too; adopt and plugin check set it.
+// empty. Avatar asks for its image too; plugin check sets it.
 type CatalogGetParams struct {
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"`
@@ -317,33 +286,4 @@ type CatalogGetResult struct {
 type CatalogVersion struct {
 	Version string `json:"version"`
 	Created string `json:"created,omitempty"`
-}
-
-// CatalogSimilarParams asks for items of Kind with the same content_hash, or
-// within MaxDistance bits of either other hash. Limit is 1 to MaxCatalogPage.
-type CatalogSimilarParams struct {
-	Kind        string        `json:"kind"`
-	Hashes      CatalogHashes `json:"hashes"`
-	MaxDistance int           `json:"max_distance"`
-	Limit       int           `json:"limit"`
-}
-
-// CatalogSimilarResult lists at most Limit matches, closest first.
-type CatalogSimilarResult struct {
-	Items []CatalogItem `json:"items"`
-}
-
-// CatalogIngestParams starts an ingest. Run and Checkpoint work as in
-// ImportRunParams, and so do the progress and checkpoint notifications.
-type CatalogIngestParams struct {
-	Run        string          `json:"run"`
-	Checkpoint json.RawMessage `json:"checkpoint"`
-}
-
-// CatalogIngestResult counts what the ingest changed.
-type CatalogIngestResult struct {
-	Added   int64 `json:"added"`
-	Updated int64 `json:"updated"`
-	Removed int64 `json:"removed"`
-	Skipped int64 `json:"skipped"`
 }

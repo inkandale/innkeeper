@@ -15,6 +15,16 @@
   text-decoration: none;
 }
 
+/* The setup wizard leaves Settings, so it sits apart from the tabs. */
+.tabs .button.ghost {
+  margin-left: auto;
+  align-self: center;
+  padding: calc(var(--space) * 0.5) var(--space);
+  background: none;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
 .tabs a.active {
   color: var(--text);
   border-bottom: 2px solid var(--accent);
@@ -47,43 +57,103 @@
   margin: 0;
 }
 
+.job-log {
+  list-style: none;
+  padding: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  overflow-x: auto;
+}
+
+.job-log time { color: var(--text-muted); }
+.job-log .warn { color: var(--drift); }
+.job-log .error { color: var(--danger); }
+
+.plugin-group > h2 {
+  margin: calc(var(--space) * 3) 0 var(--space);
+  font-size: 0.8em;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
 .plugin {
-  margin-bottom: calc(var(--space) * 3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: var(--space) calc(var(--space) * 1.5);
+  margin-bottom: var(--space);
+}
+
+.plugin.available {
+  background: none;
+  border-style: dashed;
 }
 
 .plugin header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space);
 }
 
-.plugin h2 {
-  margin: 0;
-  font-size: 1.1em;
+.plugin .about {
+  flex: 1;
+  min-width: 0;
 }
 
-.caps {
-  display: flex;
-  gap: calc(var(--space) * 0.5);
+.plugin h3 {
+  display: inline;
   margin: 0;
-  padding: 0;
+  font-size: 1em;
+}
+
+.plugin .about p {
+  margin: calc(var(--space) * 0.25) 0 0;
+}
+
+.plugin .instances {
   list-style: none;
+  margin: var(--space) 0 0;
+  padding: calc(var(--space) * 0.5) 0 0;
+  border-top: 1px solid var(--border);
 }
 
-.caps li {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0 var(--space);
-  font-size: 0.85em;
+.plugin .instances li {
+  display: flex;
+  align-items: center;
+  gap: var(--space);
+  padding: calc(var(--space) * 0.5) 0 calc(var(--space) * 0.5) calc(var(--space) * 1.5);
 }
 
-.plugin header > :last-child {
-  margin-left: auto;
+.plugin .instances li > a {
+  flex: 1;
+}
+
+.plugin .release-notes {
+  margin-top: calc(var(--space) * 0.5);
+}
+
+.plugin .release-notes h4 {
+  margin: calc(var(--space) * 0.5) 0 0;
+  font-size: 0.9em;
+}
+
+/* Notes are plain text, one change per line. */
+.plugin .release-notes p {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.state.setup { color: var(--drift); }
+.state.disabled { color: var(--text-muted); }
+
+.plugin-sources {
+  margin-top: calc(var(--space) * 3);
 }
 
 .instance-form,
-.appearance {
+.theme {
   max-width: 640px;
 }
 
@@ -96,6 +166,14 @@
   gap: calc(var(--space) * 0.5);
 }
 
+/* A checkbox sits beside its words, not on a grid row of its own. */
+.form-field > label.check {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space) * 0.5);
+  width: fit-content;
+}
+
 /* The native required attribute drives the marker. */
 .form-field > label:has(:required) > span::after {
   content: " *";
@@ -106,6 +184,15 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   margin: 0 0 calc(var(--space) * 1.5);
+}
+
+.schema-advanced {
+  margin: 0 0 calc(var(--space) * 1.5);
+}
+
+.schema-advanced > summary {
+  cursor: pointer;
+  margin-bottom: var(--space);
 }
 
 /* The root config object needs no frame of its own. */
@@ -195,4 +282,33 @@
 .instance-tabs [role="tab"].on {
   color: var(--text);
   border-bottom-color: var(--accent);
+}
+
+.saved {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space) * 0.5);
+  font-size: 0.85em;
+  font-weight: normal;
+  color: var(--ok);
+  animation: saved-fade 3s forwards;
+}
+
+/* Hidden at the end, so it also leaves the accessibility tree. */
+@keyframes saved-fade {
+  0%, 70% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+
+.actions.unsaved {
+  position: sticky;
+  bottom: 0;
+  align-items: center;
+  padding: var(--space) 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.actions.unsaved > span {
+  margin-right: auto;
 }

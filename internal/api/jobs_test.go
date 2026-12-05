@@ -13,9 +13,26 @@ import (
 	"github.com/inkandale/innkeeper/internal/bulk"
 	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
+	"github.com/inkandale/innkeeper/internal/maintenance"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/internal/targets"
 )
+
+func TestMaintenanceJobCantBeRetried(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	j, err := e.s.Queue.Enqueue(ctx, jobs.Spec{Kind: maintenance.Kind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/jobs/%d", j.ID)
+	e.call("POST", path+"/cancel", nil, 200, nil)
+	e.call("POST", path+"/retry", nil, 409, nil)
+	got, err := e.s.Queue.Get(ctx, j.ID)
+	if err != nil || got.Status != jobs.StatusFailed {
+		t.Fatalf("job after refused retry = %+v, %v", got, err)
+	}
+}
 
 func TestImportAndCancel(t *testing.T) {
 	e := newEnv(t)
@@ -29,9 +46,19 @@ func TestImportAndCancel(t *testing.T) {
 	if len(list) != 1 || list[0].ID != j.ID {
 		t.Fatalf("jobs = %+v", list)
 	}
+	if list[0].StartedAt != nil || list[0].DurationMS != nil || list[0].CardsChanged != 0 {
+		t.Fatalf("queued job metrics = %+v", list[0])
+	}
 	e.call("GET", "/jobs?status=failed", nil, 200, &list)
 	if len(list) != 0 {
 		t.Fatalf("failed jobs = %+v", list)
+	}
+	for query, want := range map[string]int{"plugin=fake": 1, "plugin=vault": 0,
+		fmt.Sprintf("instance_id=%d", e.importID): 1, fmt.Sprintf("instance_id=%d", e.importID+100): 0} {
+		e.call("GET", "/jobs?"+query, nil, 200, &list)
+		if len(list) != want {
+			t.Fatalf("jobs?%s = %+v, want %d", query, list, want)
+		}
 	}
 
 	path := fmt.Sprintf("/jobs/%d", j.ID)
@@ -40,10 +67,30 @@ func TestImportAndCancel(t *testing.T) {
 		t.Fatalf("cancelled = %+v", j)
 	}
 	e.call("POST", path+"/cancel", nil, 409, nil)
+	var retried jobOut
+	e.call("POST", path+"/retry", nil, 200, &retried)
+	if retried.Status != "queued" || retried.Attempts != 0 || retried.Error != nil || retried.FinishedAt != nil {
+		t.Fatalf("retried = %+v", retried)
+	}
+	e.call("POST", path+"/retry", nil, 409, nil)
+	e.call("POST", "/jobs/999/retry", nil, 404, nil)
+	if err := e.s.Queue.AppendLog(context.Background(), j.ID, "warn", "row 7 skipped"); err != nil {
+		t.Fatal(err)
+	}
+	var lines []jobs.LogLine
+	e.call("GET", path+"/logs", nil, 200, &lines)
+	if len(lines) != 1 || lines[0].Message != "row 7 skipped" {
+		t.Fatalf("logs = %+v", lines)
+	}
+	e.call("GET", fmt.Sprintf("%s/logs?after=%d", path, lines[0].ID), nil, 200, &lines)
+	if len(lines) != 0 {
+		t.Fatalf("logs after the last = %+v", lines)
+	}
+	e.call("GET", "/jobs/999/logs", nil, 404, nil)
 	e.call("GET", "/jobs/999", nil, 404, nil)
 	e.call("GET", "/jobs/999/events", nil, 404, nil)
 
-	vault, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "vault", Name: "Vault"})
+	vault, err := e.s.Registry.CreateInstance(context.Background(), plugins.NewInstance{Plugin: "vault", Name: new("Vault")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +128,7 @@ func TestBulkArchiveAndWatch(t *testing.T) {
 	if r.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("events content type %q", r.Header.Get("Content-Type"))
 	}
-	if last.Status != "succeeded" || last.Children["succeeded"] != 2 {
+	if last.Status != "succeeded" || last.Children["succeeded"] != 2 || last.StartedAt == nil || last.DurationMS == nil || last.CardsChanged != 2 {
 		t.Fatalf("last event = %+v\n%s", last, r.Body)
 	}
 
@@ -97,7 +144,7 @@ func TestBulkArchiveAndWatch(t *testing.T) {
 	}
 	var list []jobOut
 	e.call("GET", "/jobs", nil, 200, &list)
-	if len(list) != 1 || list[0].Children["succeeded"] != 2 {
+	if len(list) != 1 || list[0].Children["succeeded"] != 2 || list[0].StartedAt == nil || list[0].DurationMS == nil || list[0].CardsChanged != 2 {
 		t.Fatalf("listed bulk job = %+v", list)
 	}
 
@@ -352,4 +399,41 @@ func TestBulkLorebooks(t *testing.T) {
 
 	e.call("POST", "/bulk", map[string]any{"kind": "lorebook", "query": pick, "action": "tag", "tags": []string{"x"}}, 400, nil)
 	e.call("POST", "/bulk", map[string]any{"kind": "spell", "query": pick, "action": "archive"}, 422, nil)
+}
+
+func TestJobsNameTheirKindInWords(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	enqueue := func(s jobs.Spec) int64 {
+		j, err := e.s.Queue.Enqueue(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.ID
+	}
+	bulkJob := func(j jobs.Job, err error) int64 {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.ID
+	}
+	push := enqueue(jobs.Spec{Kind: targets.PushKind})
+	want := map[int64]string{
+		push: "Push to app",
+		enqueue(jobs.Spec{Kind: "someday.maybe"}):                              "someday.maybe",
+		bulkJob(bulk.EnqueueExport(ctx, e.s.Queue, []int64{1}, "png")):         "Export cards",
+		bulkJob(bulk.EnqueueArchive(ctx, e.s.Queue, []int64{1}, false, false)): "Unarchive cards",
+	}
+	var list []jobOut
+	e.call("GET", "/jobs", nil, 200, &list)
+	for _, j := range list {
+		if j.Label != want[j.ID] {
+			t.Errorf("job %d (%s) label = %q, want %q", j.ID, j.Kind, j.Label, want[j.ID])
+		}
+	}
+	var one jobOut
+	e.call("GET", fmt.Sprintf("/jobs/%d", push), nil, 200, &one)
+	if one.Label != "Push to app" {
+		t.Errorf("got job label = %q", one.Label)
+	}
 }

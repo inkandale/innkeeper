@@ -50,7 +50,7 @@ func (e *env) addApp() (int64, string) {
 	e.t.Helper()
 	dir := e.t.TempDir()
 	id, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "fake",
-		Name: fmt.Sprintf("App %s", filepath.Base(dir)), Config: map[string]any{"dir": dir}})
+		Name: new(fmt.Sprintf("App %s", filepath.Base(dir))), Config: map[string]any{"dir": dir}})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -145,16 +145,20 @@ func TestSyncAppFails(t *testing.T) {
 	}
 }
 
-// Starting a sync while one is queued returns that one.
-func TestEnqueueSyncJoins(t *testing.T) {
+// Starting a sync joins a queued one that covers its app, and only that.
+func TestEnqueueSyncJoinsOnlyASyncCoveringItsApp(t *testing.T) {
 	e := setup(t, nil)
 	q := jobs.New(e.pool)
-	a, err := e.s.EnqueueSync(e.ctx, q, SyncParams{})
+	one, err := e.s.EnqueueSync(e.ctx, q, SyncParams{InstanceID: e.inst})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := e.s.EnqueueSync(e.ctx, q, SyncParams{InstanceID: e.inst}); err != nil || b.ID != a.ID {
-		t.Errorf("second start = %d, %v; want %d", b.ID, err, a.ID)
+	all, err := e.s.EnqueueSync(e.ctx, q, SyncParams{})
+	if err != nil || all.ID == one.ID {
+		t.Fatalf("every-app start = %d, %v; joined the one-app sync %d", all.ID, err, one.ID)
+	}
+	if again, err := e.s.EnqueueSync(e.ctx, q, SyncParams{InstanceID: e.inst}); err != nil || again.ID != one.ID {
+		t.Errorf("same-app start = %d, %v; want %d", again.ID, err, one.ID)
 	}
 	if _, err := e.s.EnqueueSync(e.ctx, q, SyncParams{Apply: "all"}); !errors.Is(err, library.ErrInvalid) {
 		t.Errorf("bad apply: %v", err)
@@ -243,6 +247,9 @@ func TestSyncAutosyncPushes(t *testing.T) {
 		if !on && (got == "Edited in the first app." || pushed != 0) {
 			t.Errorf("autosync off: second app has %v, pushed %d", got, pushed)
 		}
+		if want := map[bool]int{true: 2, false: 1}[on]; res.CardsChanged != want {
+			t.Errorf("autosync %v: %d cards changed, want %d", on, res.CardsChanged, want)
+		}
 		if !on {
 			continue
 		}
@@ -250,6 +257,26 @@ func TestSyncAutosyncPushes(t *testing.T) {
 		if res, err = e.s.Sync(e.ctx, SyncParams{}, nil); err != nil || res.Apps[1].Totals["autosync_pushed"] != 0 {
 			t.Errorf("second sync = %+v, %v", res.Apps, err)
 		}
+	}
+}
+
+// A preview sync (apply none) pushes nothing, even to a binding with autosync on.
+func TestSyncPreviewSkipsAutosync(t *testing.T) {
+	e := setup(t, nil)
+	dir2, b2 := twoApps(e)
+	if _, err := e.s.SetAutosync(e.ctx, b2.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	e.update(e.card, func(ed *library.Edit) { ed.Data = setField(ed.Data, "description", "Edited in the library.") })
+	res, err := e.s.Sync(e.ctx, SyncParams{Apply: ApplyNone}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := appData(t, dir2, b2.RemoteID)["description"]; got == "Edited in the library." {
+		t.Error("a preview sync pushed to the app")
+	}
+	if pushed := res.Apps[1].Totals["autosync_pushed"]; pushed != 0 {
+		t.Errorf("autosync_pushed = %d, want 0", pushed)
 	}
 }
 

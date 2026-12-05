@@ -1,4 +1,4 @@
-import { bulkResolutions, changePath, dismissBinding, jsonKey, optionLabel, pushSummary, queueReviews, resolution, reviewPath, rows, sentenceCount, siteOf, snapshotOf, sourceLabel, sourceRemoteId, stateCounts, wordDiff, type Comparison, type Snapshot } from "./sync";
+import { bulkResolutions, changePath, dismissBinding, jsonKey, lineCounts, needsYou, optionLabel, pushSummary, queueReviews, resolution, reviewPath, rows, sentenceCount, siteOf, snapshotOf, sourceLabel, sourceRemoteId, stateCounts, wordDiff, type Comparison, type Snapshot } from "./sync";
 
 const cmp: Comparison = {
   instance_id: 3, remote_id: "a", card_id: 1, head_revision_id: 118, accepted_hash: "", base: "none", app_hash: "fresh", fields: [],
@@ -56,8 +56,8 @@ test("state counts fold drift, and a push summary counts new copies", () => {
   ];
   const c = stateCounts(targets, 2);
   expect(c).toEqual({ in_sync: 4, ahead: 2, drifted: 2, missing: 1, cant_check: 0, bound: 9 });
-  expect(pushSummary({ total: 12, new: 4, ahead: 2, in_sync: 4, cant_check: 0, drifted: 2, confirm: "q" })).toBe(
-    "4 new, 2 not pushed, 4 in sync, 2 drifted (pushing overwrites their app edits)",
+  expect(pushSummary({ total: 12, new: 4, ahead: 2, in_sync: 4, cant_check: 0, drifted: 2, blocked: 1, confirm: "q" })).toBe(
+    "4 new, 2 not pushed, 4 in sync, 2 drifted (pushing overwrites their app edits), 1 blocked by rules (not pushed)",
   );
 });
 
@@ -83,6 +83,13 @@ test("wordDiff marks the words each side changed and keeps the rest", () => {
   expect(wordDiff("", "New text")).toEqual([{ op: "ins", text: "New text" }]);
   expect(wordDiff("Gone now", "")).toEqual([{ op: "del", text: "Gone now" }]);
   expect(wordDiff("", "")).toEqual([]);
+});
+
+test("lineCounts counts a changed line as one removed and one added, and leaves the rest", () => {
+  expect(lineCounts("A dwarf.\nShort.\nGruff.", "A dwarf.\nTall.\nBroad.\nGruff.")).toEqual({ removed: 1, added: 2 });
+  expect(lineCounts("", "One\nTwo")).toEqual({ removed: 0, added: 2 });
+  expect(lineCounts("One\nTwo\n", "")).toEqual({ removed: 2, added: 0 });
+  expect(lineCounts("Same", "Same")).toEqual({ removed: 0, added: 0 });
 });
 
 test("wordDiff works on characters, not bytes, so curly quotes and dashes stay whole", () => {
@@ -121,6 +128,9 @@ test("a source update reviews against its card or lorebook, three ways", () => {
   const c = { instance_id: 4, push: false, state: "update" as const, remote_id: "chub:alice/vyr", binding_id: 21 };
   expect(changePath({ ...c, card_id: 8 })).toBe("/sync/4/card/chub%3Aalice%2Fvyr?card=8&queue=1");
   expect(changePath({ ...c, lorebook_id: 9 }, { state: "update" })).toBe("/sync/4/lorebook/chub%3Aalice%2Fvyr?card=9&queue=1&state=update");
+  // A world book from a snapshot reviews on the lorebook route, and an ahead one compares without the accepted copy.
+  expect(changePath({ ...c, state: "differs", job_id: 7, kind: "lorebook", lorebook_id: 9 })).toBe("/sync/4/lorebook/chub%3Aalice%2Fvyr?job=7&queue=1");
+  expect(changePath({ ...c, state: "ahead", kind: "lorebook", lorebook_id: 9 })).toBe("/sync/4/lorebook/chub%3Aalice%2Fvyr?card=9&base=none&queue=1");
   expect(queueReviews([{ lorebook_id: 9, apps: [c] }])).toEqual([{ ...c, card_id: undefined, lorebook_id: 9 }]);
 });
 
@@ -137,4 +147,8 @@ test("dismissBinding sends the app_hash the owner saw", async () => {
   expect(sent?.url).toMatch(/\/api\/bindings\/21\/dismiss$/);
   expect(JSON.parse(sent?.body ?? "")).toEqual({ app_hash: "site-hash" });
   vi.unstubAllGlobals();
+});
+
+test("an edit made only in the app needs the owner, like other drift", () => {
+  expect(needsYou({ remote_changed: 1, both_changed: 2, ahead: 5 })).toBe(3);
 });

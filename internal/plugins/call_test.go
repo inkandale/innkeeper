@@ -30,7 +30,7 @@ func TestCallMarksBrokenOnStartFailure(t *testing.T) {
 	reg := New(testdb.New(t), map[string]*protocol.Manifest{"fake": m}, store, box)
 	mgr := pluginhost.NewManager(nil, time.Minute, quiet)
 	t.Cleanup(mgr.Close)
-	id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake", Name: "Fake"})
+	id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake", Name: new("Fake")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +85,67 @@ func TestHasCapability(t *testing.T) {
 	reg := New(nil, map[string]*protocol.Manifest{"fake": {Capabilities: []string{"push"}}}, nil, nil)
 	if !reg.HasCapability("fake", "push") || reg.HasCapability("fake", "pull") || reg.HasCapability("missing", "push") {
 		t.Fatal("HasCapability is wrong")
+	}
+}
+
+func TestCheckRefusesDisabledInstance(t *testing.T) {
+	ctx := context.Background()
+	m, err := protocol.LoadManifest(testutil.FakePlugin(t, "-mode=wrong-version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &blobstore.Store{Name: "library", Root: t.TempDir()}
+	reg := New(testdb.New(t), map[string]*protocol.Manifest{"fake": m}, store, box)
+	mgr := pluginhost.NewManager(nil, time.Minute, quiet)
+	t.Cleanup(mgr.Close)
+	id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake", Name: new("Fake")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := true
+	if err := reg.UpdateInstance(ctx, id, InstanceEdit{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if problem, err := reg.Check(ctx, mgr, id); !errors.Is(err, ErrDisabled) || problem != nil {
+		t.Fatalf("Check: problem = %v, err = %v, want ErrDisabled", problem, err)
+	}
+	got, err := reg.GetInstance(ctx, id)
+	if err != nil || got.BrokenError != nil {
+		t.Fatalf("after Check: broken = %v, err = %v; the plugin must not have started", got.BrokenError, err)
+	}
+}
+
+func TestCheckListsOnlyAnAppsItems(t *testing.T) {
+	ctx := context.Background()
+	box, err := secrets.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		caps        []string
+		wantProblem bool
+	}{
+		{[]string{"push", "pull"}, true},
+		{[]string{"pull"}, false},
+	} {
+		m, err := protocol.LoadManifest(testutil.FakePluginWith(t, c.caps))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := New(testdb.New(t), map[string]*protocol.Manifest{"fake": m}, &blobstore.Store{Name: "library", Root: t.TempDir()}, box)
+		mgr := pluginhost.NewManager(nil, time.Minute, quiet)
+		t.Cleanup(mgr.Close)
+		id, err := reg.CreateInstance(ctx, NewInstance{Plugin: "fake", Name: new("Fake"), Config: map[string]any{"fail_list": "retryable"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		problem, err := reg.Check(ctx, mgr, id)
+		if err != nil || (problem != nil) != c.wantProblem {
+			t.Errorf("%v: problem = %v, err = %v; want a problem: %v", c.caps, problem, err, c.wantProblem)
+		}
 	}
 }

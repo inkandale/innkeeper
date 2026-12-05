@@ -15,19 +15,122 @@
   max-height: 100vh;
   overflow: auto;
   display: grid;
+  /* minmax(0, 1fr) keeps a long name or a picker from widening the panel past its column. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space);
+  padding-inline: var(--space);
 }
 
-.card-aside h2 {
+.aside-field {
+  display: grid;
+  gap: 2px;
+}
+
+.aside-field > span {
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+.card-aside h2,
+.metadata-section > h2 {
   font-size: 0.85em;
   text-transform: uppercase;
   color: var(--text-muted);
   margin: var(--space) 0 calc(var(--space) * 0.5);
 }
 
+.aside-group > summary {
+  cursor: pointer;
+}
+
+.aside-group > summary h2 {
+  display: inline;
+}
+
+.aside-group-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(var(--space) * 0.5);
+}
+
+.card-aside h3 {
+  font-size: 0.9em;
+  margin: calc(var(--space) * 0.5) 0 0;
+}
+
+.aside-heading {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.card-aside .plain li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.card-aside .truncate {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 .card-main {
   grid-area: main;
   min-width: 0;
+}
+
+/* The sticky page tabs sit below the bar, so the bar keeps to one row of this height. */
+.card-main:has(> .editor-bar) {
+  --editor-bar-height: 52px;
+}
+
+.editor-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  height: var(--editor-bar-height);
+  display: flex;
+  gap: var(--space);
+  align-items: center;
+  padding: 0 var(--space);
+  margin-bottom: var(--space);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.editor-bar .input.name {
+  flex: 1 1 8em;
+  min-width: 0;
+  background: transparent;
+  border-color: transparent;
+}
+
+.editor-bar .row {
+  flex-wrap: nowrap;
+}
+
+.editor-unsaved {
+  color: var(--drift);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.editor-bar kbd {
+  font-size: 0.8em;
+  opacity: 0.7;
+}
+
+.menu-archive {
+  display: grid;
+  gap: calc(var(--space) * 0.5);
+  max-width: 20em;
 }
 
 .portrait {
@@ -182,6 +285,33 @@
   .card-aside {
     position: static;
     max-height: none;
+  }
+
+  .card-main:has(> .editor-bar) {
+    --editor-bar-height: 0px;
+  }
+
+  .editor-bar {
+    position: static;
+    height: auto;
+    flex-wrap: wrap;
+    padding: var(--space);
+  }
+
+  .page-tabs {
+    flex-wrap: wrap;
+  }
+
+  .page-tabs [role="tablist"] {
+    overflow-x: auto;
+  }
+
+  .editor-bar .input.name {
+    flex-basis: 100%;
+  }
+
+  .editor-bar .row {
+    flex-wrap: wrap;
   }
 }
 
@@ -364,25 +494,205 @@ fieldset.contents {
   display: contents;
 }
 
-.enrichment-list {
+.metadata-list,
+.enrichment-grid {
   display: grid;
-  gap: 2px;
-  margin: 0;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 4px calc(var(--space) * 2);
+  margin: 0 0 var(--space);
 }
 
-.enrichment-list > div {
+.metadata-list > div,
+.enrichment-grid > div {
   display: flex;
   justify-content: space-between;
   gap: var(--space);
 }
 
-.enrichment-list dd {
+.metadata-list dt,
+.enrichment-grid dt {
+  color: var(--text-muted);
+}
+
+.metadata-list dd,
+.enrichment-grid dd {
   margin: 0;
   font-weight: 700;
   text-align: right;
 }
 
-.enrichment-list .stale dd {
+.enrichment-instance h3 {
+  font-size: 0.95em;
+  margin: 0;
+}
+
+.enrichment-instance {
+  margin-bottom: calc(var(--space) * 2);
+}
+
+.enrichment-long h4 {
+  margin: var(--space) 0 calc(var(--space) * 0.5);
+  font-size: 0.9em;
+  color: var(--text-muted);
+}
+
+.enrichment-long ul,
+.enrichment-long p {
+  margin: 0;
+}
+
+.enrichment-grid .stale dd,
+.enrichment-long.stale {
   opacity: 0.55;
   font-weight: 400;
 }
+
+.enrichment-bars {
+  margin: 0 0 var(--space);
+  font-size: 0.9em;
+}
+
+.enrichment-bars > div {
+  display: grid;
+  grid-template-columns: minmax(0, 12em) minmax(60px, 1fr) 3em;
+  gap: var(--space);
+  align-items: center;
+}
+
+.enrichment-bars > div > span:first-child {
+  color: var(--text-muted);
+}
+
+.enrichment-bars > div > span:last-child {
+  text-align: right;
+}
+
+.enrichment-bars meter {
+  width: 100%;
+}
+
+.enrichment-bars .stale {
+  opacity: 0.55;
+}
+
+.field-outline-head {
+  justify-content: flex-end;
+  margin-bottom: calc(var(--space) * 0.5);
+}
+
+.field-outline-head .muted {
+  margin-right: auto;
+}
+
+.field-outline {
+  margin-bottom: var(--space);
+}
+
+.field-outline .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space) * 0.5);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 var(--space);
+  cursor: pointer;
+}
+
+.field-outline .chip b {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 0.85em;
+}
+
+.field-outline .dot {
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Small tiles, so the main column fits several found cards across. */
+.discover {
+  --tile-width: 88px;
+}
+
+.discover .grid {
+  gap: var(--space);
+}
+
+.page-tabs {
+  position: sticky;
+  top: var(--editor-bar-height, 0px);
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space);
+}
+
+.page-tabs [role="tab"] {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  padding: var(--space) calc(var(--space) * 1.5);
+  cursor: pointer;
+}
+
+.page-tabs [role="tab"].on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.page-tabs [role="tab"]:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.card-aside .plain li.linked-item {
+  flex-wrap: nowrap;
+  padding: 4px var(--space);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.75);
+  background: var(--surface-2);
+}
+
+.metadata-section h3 {
+  font-size: 0.9em;
+  margin: var(--space) 0 calc(var(--space) * 0.5);
+}
+
+.metadata-section h3 .scope {
+  font-weight: normal;
+  color: var(--text-muted);
+}
+
+.link-button[aria-pressed="true"] {
+  color: var(--text);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* Logo and app name on the first line, the state in its color under the name. */
+.card-aside .plain li.sync-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px calc(var(--space) * 0.5);
+}
+
+.sync-state {
+  grid-column: 2 / -1;
+  display: flex;
+  gap: calc(var(--space) * 0.5);
+  font-size: 0.85em;
+}
+
+.sync-status { display: inline-block; }
+.sync-status::first-letter { text-transform: uppercase; }
+.sync-status.ok { color: var(--ok); }
+.sync-status.ahead { color: var(--ahead); }
+.sync-status.drift { color: var(--drift); }
+.sync-status.unknown { color: var(--unknown); }

@@ -220,15 +220,15 @@ export function changesPath(f: ChangesFilter = {}): string {
  * changePath reviews a change from the queue, so Review steps on to the next one within the queue's filter. A change
  * not pushed has no snapshot, so it compares with its card, and without the accepted copy: a bind accepts the app's
  * copy, which would keep the library's side of every difference unasked. A source update compares three ways with its
- * card or lorebook.
+ * card or lorebook, as does a change a drift check found, which has no snapshot either.
  */
 export const changePath = (c: QueueChange, f: ChangesFilter = {}) => {
   const kind = c.kind ?? (c.lorebook_id ? "lorebook" : "card");
   const card = c.lorebook_id ?? c.card_id;
   const params =
-    c.state === "update" ? { card, queue: 1, ...f }
-    : c.state === "ahead" ? { card, base: "none", queue: 1, ...f }
-    : { job: c.job_id ?? 0, queue: 1, ...f };
+    c.state === "ahead" ? { card, base: "none", queue: 1, ...f }
+    : c.state === "update" || !c.job_id ? { card, queue: 1, ...f }
+    : { job: c.job_id, queue: 1, ...f };
   return reviewPath(c.instance_id, kind, c.remote_id ?? "", params);
 };
 

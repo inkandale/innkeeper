@@ -124,6 +124,12 @@ test("a followed source's state names its site", () => {
   expect(sourceLabel("unchanged", "chub:a/b")).toBe("up to date");
 });
 
+test("a change Refresh found, with no sync job, reviews against its bound card", () => {
+  const c = { instance_id: 6, push: false, state: "remote_changed" as const, remote_id: "Piko.png", binding_id: 3, card_id: 1 };
+  expect(changePath(c)).toBe("/sync/6/card/Piko.png?card=1&queue=1");
+  expect(changePath({ ...c, job_id: 11 })).toBe("/sync/6/card/Piko.png?job=11&queue=1");
+});
+
 test("a source update reviews against its card or lorebook, three ways", () => {
   const c = { instance_id: 4, push: false, state: "update" as const, remote_id: "chub:alice/vyr", binding_id: 21 };
   expect(changePath({ ...c, card_id: 8 })).toBe("/sync/4/card/chub%3Aalice%2Fvyr?card=8&queue=1");

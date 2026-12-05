@@ -26,9 +26,16 @@ The web UI is at the server's root, for example `http://localhost:8080/`.
 Log in with any login provider (see
 [First login](running.md#first-login)).
 
-After the claim, the setup wizard at `/welcome` walks you through choosing
-plugins from the catalog, setting up each one, and importing cards. It shows
-once; to open it again, use "Run setup wizard" in Settings.
+After the claim, the setup wizard at `/welcome` has three steps:
+
+1. **Connect your app**: pick the app you chat in, or Card import if you only
+   have files, and set it up.
+2. **Bring in cards**: sync the app and import files or links.
+3. **Start using it**: how to push cards and connect Claude, and optional AI
+   features. Turning one on sets up its AI connection there, including a
+   second one when a feature needs another kind of model.
+
+It shows once; to open it again, use "Run setup wizard" in Settings.
 
 To restyle the UI, install a [theme plugin](protocol.md#themes) and
 select it under Settings › General, which also shows Innkeeper's version.

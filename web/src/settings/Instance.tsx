@@ -99,9 +99,10 @@ export function InstanceForm({
 }: {
   plugin: Plugin;
   instance?: InstanceInfo;
-  /** Runs after a save in place of staying on, or opening, the instance's page. */
+  /** Runs after a save in place of staying on, or opening, the instance's page, and says how it went itself. */
   onSaved?: (saved: InstanceInfo) => void;
-  cancelTo?: string;
+  /** Where Cancel goes; null leaves Cancel out. */
+  cancelTo?: string | null;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -123,7 +124,7 @@ export function InstanceForm({
   const [grants, setGrants] = useState(stored.grants);
   const [enrichOnChange, setEnrichOnChange] = useState(stored.enrichOnChange);
   const [syncLibrary, setSyncLibrary] = useState(stored.syncLibrary);
-  const [created, setCreated] = useState<number>();
+  const [saved, setSaved] = useState<InstanceInfo>();
   const libraries = useQuery(librariesQuery).data ?? [];
   // A target app syncs with one library; with only one there's nothing to pick.
   const syncs = !!instance && (caps.includes("push") || caps.includes("pull")) && libraries.length > 1;
@@ -239,9 +240,8 @@ export function InstanceForm({
       qc.setQueryData(["instance", saved.id], saved);
       qc.invalidateQueries({ queryKey: ["instances"] });
       qc.invalidateQueries({ queryKey: ["plugin-defaults", plugin.name] });
-      toast.success(`Saved ${saved.label}.`);
-      if (onSaved) return onSaved(saved);
-      if (!instance) return setCreated(saved.id);
+      if (!onSaved) toast.success(`Saved ${saved.label}.`);
+      if (onSaved || !instance) return setSaved(saved);
       // The rest of the baseline comes from the instance, which the cache update above refreshes.
       setInitial(canon(saved.config ?? {}));
       setSecrets({});
@@ -249,11 +249,17 @@ export function InstanceForm({
     meta: { toast: false },
   });
 
-  const leaveGuard = useLeaveGuard(dirty && created === undefined);
-  // Opening the new instance waits for the render that lifts the guard.
+  const leaveGuard = useLeaveGuard(dirty && saved === undefined);
+  // Leaving after a save, by opening the new instance or through onSaved, waits for the render that lifts the guard.
+  // Keyed on saved alone: onSaved is new each render.
   useEffect(() => {
-    if (created !== undefined) navigate(`/settings/instances/${created}`);
-  }, [created, navigate]);
+    if (!saved) return;
+    if (!onSaved) return void navigate(`/settings/instances/${saved.id}`);
+    setInitial(canon(saved.config ?? {}));
+    setSecrets({});
+    setSaved(undefined);
+    onSaved(saved);
+  }, [saved]);
 
   const check = useMutation({
     mutationFn: async (id: number) => must(await api.POST("/instances/{id}/check", { params: { path: { id } } })),
@@ -480,7 +486,7 @@ export function InstanceForm({
         <button className="button primary" disabled={save.isPending || defaults.isPending}>
           Save
         </button>
-        {!dirty && (
+        {!dirty && cancelTo && (
           <Link className="button" to={cancelTo}>
             Cancel
           </Link>

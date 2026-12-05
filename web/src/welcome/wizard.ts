@@ -65,9 +65,15 @@ export function pickGroups(groups: Group[], keep: (o: Offer) => boolean): Group[
 }
 
 type Capable = { name: string; capabilities?: string[] | null };
-type Installed = Capable & { source: string; needs?: string[] | null };
+type Installed = Capable & { source: string; category?: string; needs?: string[] | null };
 
 const offering = (cap: string) => (p: Capable) => !!p.capabilities?.includes(cap);
+
+/** aiFeature reports whether a plugin is in the index's AI category, which the wizard offers after the library is set up. */
+export const aiFeature = (p: { category?: string }) => p.category === "AI";
+
+/** app reports whether a plugin is an app Innkeeper reads and pushes to. */
+export const app = (p: Capable) => offering("pull")(p) && offering("push")(p);
 
 /**
  * choose toggles name in chosen. Choosing a plugin also chooses, for each need that no chosen or installed
@@ -98,9 +104,14 @@ export function providerTitles(o: Offer, offers: Offer[]): string[] {
     .filter(Boolean);
 }
 
-/** setupPlugins is the installed plugins the wizard sets up, not built in and ones it offers, each after the plugins that meet its needs. */
-export function setupPlugins<P extends Installed>(plugins: P[]): P[] {
-  const list = plugins.filter((p) => p.source !== "builtin" && wizardPlugin(p));
+/**
+ * setupPlugins is the installed plugins the wizard sets up, not built in and ones it offers: the AI features
+ * when ai is set, the rest otherwise. Apps come first, and each plugin comes after the plugins that meet its needs.
+ */
+export function setupPlugins<P extends Installed>(plugins: P[], ai = false): P[] {
+  const list = plugins
+    .filter((p) => p.source !== "builtin" && wizardPlugin(p) && aiFeature(p) === ai)
+    .sort((a, b) => Number(app(b)) - Number(app(a)));
   const ordered: P[] = [];
   // path stops plugins that need each other from recursing forever.
   const visit = (p: P, path: Set<P>) => {
@@ -113,10 +124,15 @@ export function setupPlugins<P extends Installed>(plugins: P[]): P[] {
   return ordered;
 }
 
-/** nextStep is the first plugin after current with no instance yet, or the cards step when none is left. */
-export function nextStep(plugins: Installed[], instances: { plugin: string }[], current?: string): string {
-  const chosen = setupPlugins(plugins);
+/**
+ * nextStep is the first plugin after current with no instance yet, among the AI features when ai is set or
+ * current is one. When none is left it's the step after: bringing in cards, or the end for AI features.
+ */
+export function nextStep(plugins: Installed[], instances: { plugin: string }[], current?: string, ai = false): string {
+  const phase = ai || plugins.some((p) => p.name === current && aiFeature(p));
+  const chosen = setupPlugins(plugins, phase);
   const have = new Set(instances.map((i) => i.plugin));
   const next = chosen.slice(chosen.findIndex((p) => p.name === current) + 1).find((p) => !have.has(p.name));
-  return next ? `/welcome/setup/${encodeURIComponent(next.name)}` : "/welcome/cards";
+  if (next) return `/welcome/setup/${encodeURIComponent(next.name)}`;
+  return phase ? "/welcome/done" : "/welcome/cards";
 }

@@ -8,7 +8,6 @@ import type { Job } from "../settings/jobUtil";
 import { useLibrary } from "../shell/library";
 import { Loading } from "../shell/Loading";
 import { snapshotOf, syncSummary } from "../sync/sync";
-import { useFinish } from "./Welcome";
 
 /** syncText is what a finished sync did, or "" while it runs. */
 const syncText = (j: Job) => {
@@ -20,7 +19,6 @@ const syncText = (j: Job) => {
 export function BringInCards() {
   const library = useLibrary();
   const qc = useQueryClient();
-  const finish = useFinish();
   const plugins = useQuery(pluginsQuery);
   const instances = useQuery(instancesQuery);
   const [started, setStarted] = useState<Record<number, number>>({});
@@ -70,10 +68,9 @@ export function BringInCards() {
       {pull.error && <p className="error">{pull.error.message}</p>}
       <ImportForm {...imp} library={library} />
       <p className="muted">Imports keep running after you leave; Settings › Jobs shows them.</p>
-      <button className="button primary" disabled={finish.isPending} onClick={() => finish.mutate()}>
-        Finish
-      </button>
-      {finish.error && <p className="error">{finish.error.message}</p>}
+      <Link className="button primary" to="/welcome/done">
+        Next
+      </Link>
     </div>
   );
 }

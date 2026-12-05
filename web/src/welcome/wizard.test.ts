@@ -70,6 +70,21 @@ test("setupPlugins sets up providers before the plugins that need them", () => {
   expect(setupPlugins(plugins).map((p) => p.name)).toEqual(["ai", "forge", "lumiverse"]);
 });
 
+test("setupPlugins sets up apps first and leaves AI features for their own pass", () => {
+  const plugins = [
+    { name: "card-import", source: "official", capabilities: ["import"] },
+    { name: "sillytavern", source: "official", capabilities: ["pull", "push"] },
+    { name: "forge", source: "official", category: "AI", capabilities: ["action"], needs: ["ai"] },
+    { name: "ai", source: "official", category: "AI", capabilities: ["ai"] },
+  ];
+  expect(setupPlugins(plugins).map((p) => p.name)).toEqual(["sillytavern", "card-import"]);
+  expect(setupPlugins(plugins, true).map((p) => p.name)).toEqual(["ai", "forge"]);
+  expect(nextStep(plugins, [], "card-import")).toBe("/welcome/cards");
+  expect(nextStep(plugins, [], undefined, true)).toBe("/welcome/setup/ai");
+  expect(nextStep(plugins, [], "ai")).toBe("/welcome/setup/forge");
+  expect(nextStep(plugins, [], "forge")).toBe("/welcome/done");
+});
+
 const rec = (name: string, category: string, capabilities: string[], recommended = true): Offer => ({
   ...entry(name, category, capabilities), recommended, source: "official",
 });

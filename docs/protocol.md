@@ -1605,7 +1605,8 @@ sha256 = "<hex sha256 of the tarball>"
   newest.
 - `category` groups a plugin in the setup wizard. `categories` is the order
   the wizard shows them in; unlisted ones follow alphabetically. The wizard
-  folds a category named `Advanced`, for plugins few owners need.
+  folds a category named `Advanced`, for plugins few owners need, and offers
+  the `AI` category in its last step, after the library is set up.
 - `title` is the name the setup wizard shows, as in the manifest.
 - `protocol_version` is the manifest's; leave both out for `1.0`. Innkeeper
   offers the newest version whose protocol it speaks. When the newest listed

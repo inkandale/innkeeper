@@ -31,6 +31,7 @@ import { Plugins } from "./settings/Plugins";
 import { Settings } from "./settings/Settings";
 import { BringInCards } from "./welcome/BringInCards";
 import { ChoosePlugins } from "./welcome/ChoosePlugins";
+import { Done } from "./welcome/Done";
 import { SetUpPlugins } from "./welcome/SetUpPlugins";
 import { ResumeWizard, Welcome } from "./welcome/Welcome";
 
@@ -114,6 +115,9 @@ export const router = createBrowserRouter([
               { path: "setup", element: <SetUpPlugins /> },
               { path: "setup/:plugin", element: <SetUpPlugins /> },
               { path: "cards", element: <BringInCards /> },
+              { path: "done", element: <Done /> },
+              { path: "ai", element: <ChoosePlugins ai /> },
+              { path: "ai/setup", element: <SetUpPlugins ai /> },
             ],
           },
           { path: "*", element: <Page title="Not found" /> },

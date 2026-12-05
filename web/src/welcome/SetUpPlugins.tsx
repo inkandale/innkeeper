@@ -1,50 +1,82 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { api, must } from "../api/client";
 import { instancesQuery, pluginsQuery } from "../api/queries";
 import { InstanceForm } from "../settings/Instance";
 import { type InstanceInfo, type Plugin } from "../settings/Plugins";
-import type { Schema } from "../settings/SchemaForm";
+import { orderedProperties, type Schema } from "../settings/SchemaForm";
 import { nextStep, setupPlugins } from "./wizard";
 import { count } from "../shell/count";
 import { Loading } from "../shell/Loading";
 
-/** SetUpPlugins sets up an instance of each chosen plugin, one plugin per page. */
-export function SetUpPlugins() {
+/** SetUpPlugins sets up an instance of each chosen plugin, one plugin per page: the AI features when ai is set. */
+export function SetUpPlugins({ ai = false }: { ai?: boolean }) {
   const { plugin: name } = useParams();
   const plugins = useQuery(pluginsQuery);
   const instances = useQuery(instancesQuery);
   const failed = plugins.error ?? instances.error;
   if (failed) return <p className="error">{failed.message}</p>;
   if (plugins.isPending || instances.isPending) return <Loading />;
-  const chosen = setupPlugins(plugins.data ?? []);
+  const installed = plugins.data ?? [];
   const all = instances.data ?? [];
-  if (chosen.length === 0) return <Navigate to="/welcome/cards" replace />;
-  if (!name) return <Navigate to={nextStep(chosen, all)} replace />;
-  const plugin = chosen.find((p) => p.name === name);
+  if (!name) return <Navigate to={nextStep(installed, all, undefined, ai)} replace />;
+  const plugin = [...setupPlugins(installed), ...setupPlugins(installed, true)].find((p) => p.name === name);
   if (!plugin) return <p className="error">No plugin named {name} is installed.</p>;
   return (
     <PluginStep
       key={name}
       plugin={plugin}
+      providers={installed.filter((p) => plugin.needs?.some((need) => p.capabilities?.includes(need)))}
       done={all.filter((i) => i.plugin === name)}
-      next={nextStep(chosen, all, name)}
-      skip={nextStep(chosen, [], name)}
+      next={nextStep(installed, all, name)}
+      skip={nextStep(installed, [], name)}
     />
   );
+}
+
+/** useMissingServices is plugin's required instance pickers that nothing set up can fill yet, and whether that's being rechecked. */
+function useMissingServices(plugin: Plugin): { missing?: [string, Schema][]; checking: boolean } {
+  const schema = plugin.config as Schema | undefined;
+  const pickers = orderedProperties(schema).filter(([k, s]) => schema?.required?.includes(k) && s.format === "instance" && s["x-offers"]);
+  // Keyed like the form's own pickers, so they share the list and saving an instance refreshes both.
+  const offering = useQueries({
+    queries: pickers.map(([, s]) => ({
+      queryKey: ["instances", { offers: s["x-offers"] }],
+      queryFn: async () => ({ offers: s["x-offers"], list: must(await api.GET("/instances", { params: { query: { offers: s["x-offers"]! } } })) }),
+    })),
+  });
+  const checking = offering.some((q) => q.isFetching);
+  if (offering.some((q) => q.isPending)) return { checking };
+  return { missing: pickers.filter((_, i) => offering[i]!.data?.list?.length === 0), checking };
 }
 
 /**
  * PluginStep sets up one plugin, then checks it can reach its app if it reads one. Next skips plugins already
  * set up; skip goes to the next plugin in the list.
  */
-function PluginStep({ plugin, done, next, skip }: { plugin: Plugin; done: InstanceInfo[]; next: string; skip: string }) {
+function PluginStep({
+  plugin,
+  providers,
+  done,
+  next,
+  skip,
+}: {
+  plugin: Plugin;
+  /** The installed plugins that meet plugin's needs. */
+  providers: Plugin[];
+  done: InstanceInfo[];
+  next: string;
+  skip: string;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [saved, setSaved] = useState<InstanceInfo>();
   const [editing, setEditing] = useState(false);
+  const { missing, checking } = useMissingServices(plugin);
   const check = useMutation({
+    // The rail reads this check's outcome to mark a plugin that can't reach its app.
+    mutationKey: ["instance-check", plugin.name],
     mutationFn: async (id: number) => must(await api.GET("/instances/{id}/cards", { params: { path: { id } } })),
     meta: { toast: false },
   });
@@ -76,7 +108,7 @@ function PluginStep({ plugin, done, next, skip }: { plugin: Plugin; done: Instan
   if (saved && editing) {
     return (
       <div className="panel">
-        <InstanceForm plugin={plugin} instance={saved} onSaved={afterSave} cancelTo={next} />
+        <InstanceForm plugin={plugin} instance={saved} onSaved={afterSave} cancelTo={null} />
       </div>
     );
   }
@@ -146,11 +178,55 @@ function PluginStep({ plugin, done, next, skip }: { plugin: Plugin; done: Instan
       </div>
     );
   }
+  if (missing === undefined) return <Loading />;
+  const [need] = missing;
+  if (need && providers.length > 0) return <ProviderStep plugin={plugin} need={need} provider={providers[0]!} checking={checking} skip={skip} />;
   return (
     <div className="panel">
       {plugin.description && <p className="muted">{plugin.description}</p>}
-      <InstanceForm plugin={plugin} onSaved={afterSave} cancelTo="/welcome/plugins" />
-      <Link to={skip}>Skip this plugin</Link>
+      <InstanceForm plugin={plugin} onSaved={afterSave} cancelTo={null} />
+      <Link className="button" to={skip}>
+        Skip this plugin
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * ProviderStep sets up the connection plugin needs before plugin's own form, such as a second AI connection
+ * for embeddings. It keeps editing the connection it made until that offers what the field needs.
+ */
+function ProviderStep({
+  plugin,
+  need,
+  provider,
+  checking,
+  skip,
+}: {
+  plugin: Plugin;
+  need: [string, Schema];
+  provider: Plugin;
+  checking: boolean;
+  skip: string;
+}) {
+  const [made, setMade] = useState<InstanceInfo>();
+  const [key, field] = need;
+  return (
+    <div className="panel">
+      <h2>First, a connection for {plugin.title}</h2>
+      <p>
+        Set up the <strong>{field.title ?? key}</strong> that {plugin.title} needs
+        {field.description ? `: ${field.description}` : "."}
+      </p>
+      {made && !checking && (
+        <p className="error" role="alert">
+          {made.label} doesn't offer that yet. Change what it provides, then save again.
+        </p>
+      )}
+      <InstanceForm key={made?.id} plugin={provider} instance={made} onSaved={setMade} cancelTo={null} />
+      <Link className="button" to={skip}>
+        Skip this plugin
+      </Link>
     </div>
   );
 }

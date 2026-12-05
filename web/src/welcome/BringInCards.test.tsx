@@ -173,13 +173,12 @@ test("with nothing to import from, points back to choosing plugins", async () =>
   expect(screen.getByRole("link", { name: /Set up an app/ })).toHaveAttribute("href", "/welcome/plugins");
 });
 
-test("Finish ends the wizard", async () => {
+test("Next goes on to the last step without ending the wizard", async () => {
   plugins = [];
   instances = [];
   renderStep();
-  await userEvent.click(await screen.findByRole("button", { name: "Finish" }));
-  expect(await screen.findByText("cards page")).toBeInTheDocument();
-  expect(sent).toEqual([{ method: "PATCH", path: "/api/settings", body: { onboarding_done: true } }]);
+  expect(await screen.findByRole("link", { name: "Next" })).toHaveAttribute("href", "/welcome/done");
+  expect(sent).toEqual([]);
 });
 
 test("a plugin that only follows site sources isn't offered as an app to sync", async () => {

@@ -3,10 +3,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { api, must, mustOk } from "../api/client";
 import { pluginsQuery } from "../api/queries";
-import { alternatives, choose, groupCatalog, pickGroups, providerTitles, recommended, startChosen, type Offer } from "./wizard";
+import { aiFeature, alternatives, choose, groupCatalog, pickGroups, providerTitles, recommended, startChosen, type Offer } from "./wizard";
 
-/** ChoosePlugins offers the catalog's plugins by category and installs the ones the owner picks. */
-export function ChoosePlugins() {
+/**
+ * ChoosePlugins offers the catalog's plugins by category and installs the ones the owner picks: the AI features
+ * when ai is set, the rest otherwise.
+ */
+export function ChoosePlugins({ ai = false }: { ai?: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const catalog = useQuery({ queryKey: ["plugin-catalog"], queryFn: async () => must(await api.GET("/plugin-catalog")) });
@@ -16,7 +19,8 @@ export function ChoosePlugins() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const installed = new Set((plugins.data ?? []).map((p) => p.name));
   const builtin = new Set((plugins.data ?? []).filter((p) => p.builtin).map((p) => p.name));
-  const groups = groupCatalog(catalog.data ?? []);
+  const groups = pickGroups(groupCatalog(catalog.data ?? []), (o) => aiFeature(o) === ai);
+  const setup = ai ? "/welcome/ai/setup" : "/welcome/setup";
   const chosen = picked ?? startChosen(groups);
   const top = pickGroups(groups, recommended);
   const more = pickGroups(groups, (o) => !recommended(o));
@@ -46,7 +50,7 @@ export function ChoosePlugins() {
         qc.invalidateQueries({ queryKey: ["plugins"], refetchType: "all" }),
         qc.invalidateQueries({ queryKey: ["instances"], refetchType: "all" }),
       ]);
-      if (Object.keys(failed).length === 0) navigate("/welcome/setup");
+      if (Object.keys(failed).length === 0) navigate(setup);
     },
   });
 
@@ -127,15 +131,26 @@ export function ChoosePlugins() {
 
   return (
     <div className="panel">
-      <h2>Welcome to Innkeeper</h2>
-      <p>
-        Innkeeper keeps one library of your character cards and lorebooks, in step with the apps you chat in.
-        Plugins add those apps, ways to bring cards in, and optional AI tools.
-      </p>
-      <p className="muted">
-        To start, you need one way to get cards in: the app you chat in, or Card import for files you already have.
-        Everything else is optional, and you can change plugins later in Settings.
-      </p>
+      {ai ? (
+        <>
+          <h2>Turn on AI features</h2>
+          <p>
+            Optional. These need an AI model: a hosted one with an API key, or one you run yourself, such as Ollama
+            or LM Studio. Choosing one also chooses the AI plugin that connects to the model.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Welcome to Innkeeper</h2>
+          <p>
+            Innkeeper keeps one library of your character cards and lorebooks, in step with the apps you chat in.
+          </p>
+          <p className="muted">
+            Pick the app you chat in. If you only have card files, pick Card import instead. You can turn on AI
+            features at the end, and change plugins later in Settings.
+          </p>
+        </>
+      )}
       {catalog.isPending && <p className="muted">Reading the catalog…</p>}
       {(catalog.error ?? plugins.error) && <p className="error">{(catalog.error ?? plugins.error)!.message}</p>}
       {(catalog.data ?? [])
@@ -160,7 +175,7 @@ export function ChoosePlugins() {
           </button>
         )}
         {/* A pending install navigates when it ends, so leaving first would be undone. */}
-        <button className="button" disabled={install.isPending} onClick={() => navigate("/welcome/setup")}>
+        <button className="button" disabled={install.isPending} onClick={() => navigate(ai ? "/welcome/done" : setup)}>
           Skip
         </button>
       </div>

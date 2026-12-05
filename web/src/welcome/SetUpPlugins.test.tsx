@@ -22,7 +22,19 @@ const st = plugin("sillytavern", ["push", "pull"], {
 const cardImport = plugin("card-import", ["import"], { type: "object", properties: { folder: { type: "string", title: "Folder" } } });
 const bare = plugin("hello", ["push"]);
 
+const ai = { ...plugin("ai", ["ai"], { type: "object", properties: { model: { type: "string", title: "Model" } } }), category: "AI", multiple_instances: true };
+const embed = {
+  ...plugin("card-embed", ["enrich"], {
+    type: "object",
+    required: ["embed_connection"],
+    properties: { embed_connection: { type: "integer", title: "Embedding connection", format: "instance", "x-offers": "ai.embed", description: "Turns text into vectors." } },
+  }),
+  category: "AI",
+  needs: ["ai"],
+};
+
 let installed: unknown[];
+let embedders: unknown[];
 let instances: unknown[];
 let itemsStatus: number;
 let createStatus: number;
@@ -30,6 +42,7 @@ let sent: { method: string; path: string; body?: unknown }[];
 beforeEach(() => {
   sent = [];
   instances = [];
+  embedders = [];
   itemsStatus = 200;
   createStatus = 200;
   vi.stubGlobal(
@@ -48,6 +61,7 @@ beforeEach(() => {
         sent.push({ method: "PATCH", path: u.pathname, body });
         return json({ id: 9, plugin: "sillytavern", config: body.config, secrets: [], label: "sillytavern" });
       }
+      if (u.pathname === "/api/instances" && u.searchParams.get("offers") === "ai.embed") return json(embedders);
       if (u.pathname === "/api/instances") return json(instances);
       if (u.pathname === "/api/instances/9/cards") {
         sent.push({ method: "GET", path: u.pathname });
@@ -67,6 +81,7 @@ function renderAt(entry: string) {
       { path: "/welcome/setup", element: <SetUpPlugins /> },
       { path: "/welcome/setup/:plugin", element: <SetUpPlugins /> },
       { path: "/welcome/cards", element: <p>cards step</p> },
+      { path: "/welcome/done", element: <p>last step</p> },
     ],
     { initialEntries: [entry] },
   );
@@ -105,6 +120,8 @@ test("a failed check shows its error and can be retried", async () => {
   renderAt("/welcome/setup/sillytavern");
   const user = await saveSillyTavern();
   expect(await screen.findByText("connection refused")).toBeInTheDocument();
+  // The step says how the save went; a Saved toast beside the error would read as success.
+  expect(screen.queryByText(/^Saved /)).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Skip" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Retry" }));
   await vi.waitFor(() => expect(sent.filter((s) => s.path === "/api/instances/9/cards")).toHaveLength(2));
@@ -173,8 +190,32 @@ test("a setup step says what the plugin does", async () => {
 });
 
 test("Skip this plugin goes to the next plugin in the list, even one already set up", async () => {
-  installed = [cardImport, st];
-  instances = [{ id: 3, plugin: "sillytavern", label: "SillyTavern", config: {}, secrets: [] }];
+  installed = [st, cardImport];
+  instances = [{ id: 3, plugin: "card-import", label: "Card import", config: {}, secrets: [] }];
+  renderAt("/welcome/setup/sillytavern");
+  expect(await screen.findByRole("link", { name: "Skip this plugin" })).toHaveAttribute("href", "/welcome/setup/card-import");
+});
+
+test("a plugin whose required connection nothing offers sets one up first, then shows its own form", async () => {
+  installed = [ai, embed];
+  instances = [{ id: 2, plugin: "ai", label: "AI", config: {}, secrets: [] }];
+  renderAt("/welcome/setup/card-embed");
+  expect(await screen.findByText(/that card-embed needs/)).toHaveTextContent("Set up the Embedding connection that card-embed needs: Turns text into vectors.");
+  expect(screen.getByRole("link", { name: "Skip this plugin" })).toHaveAttribute("href", "/welcome/done");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("Name"), "embeddings");
+  await user.type(screen.getByLabelText("Model"), "nomic-embed");
+  embedders = [{ id: 9, plugin: "ai", label: "embeddings", config: {}, secrets: [] }];
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByLabelText(/Embedding connection/)).toBeInTheDocument();
+  expect(sent.find((s) => s.method === "POST")?.body).toMatchObject({ plugin: "ai", config: { model: "nomic-embed" } });
+});
+
+test("saving a plugin that reads no app moves on to the next step", async () => {
+  installed = [cardImport];
   renderAt("/welcome/setup/card-import");
-  expect(await screen.findByRole("link", { name: "Skip this plugin" })).toHaveAttribute("href", "/welcome/setup/sillytavern");
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText("Folder"), "/import/mine");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("cards step")).toBeInTheDocument();
 });

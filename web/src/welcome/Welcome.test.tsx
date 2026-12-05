@@ -2,10 +2,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router";
+import { SetUpPlugins } from "./SetUpPlugins";
 import { ResumeWizard, Welcome } from "./Welcome";
 
-function json(body: unknown) {
-  return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
 // The API names a plugin with no manifest title by its name.
@@ -27,7 +28,9 @@ beforeEach(() => {
           { name: "lumiverse", source: "official", builtin: false, version: "1", capabilities: ["push", "pull"], secrets: [] },
           { name: "card-codec", source: "builtin", builtin: true, version: "1", capabilities: ["codec"], secrets: [] },
         ].filter((p) => lumiverse || p.name !== "lumiverse")));
+      if (req.method === "POST" && u.pathname === "/api/instances") return json({ id: 9, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] });
       if (u.pathname === "/api/instances") return json(instances);
+      if (u.pathname === "/api/instances/9/cards") return json({ title: "Bad Gateway", status: 502, detail: "connection refused" }, 502);
       const body = await req.json();
       sent.push({ method: req.method, path: u.pathname, body });
       return json({ theme: "", ...(body as object) });
@@ -62,8 +65,8 @@ test("the rail lists chosen plugins and Finish later ends the wizard", async () 
   expect(sent).toEqual([{ method: "PATCH", path: "/api/settings", body: { onboarding_done: true } }]);
 });
 
-test("the last step, which has its own Finish, drops Finish later from the rail", async () => {
-  renderWizard("/welcome/cards");
+test("the last step, which has its own way out, drops Finish later from the rail", async () => {
+  renderWizard("/welcome/done");
   expect(await screen.findByRole("link", { name: "lumiverse" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Finish later" })).not.toBeInTheDocument();
 });
@@ -72,6 +75,21 @@ test("the rail ticks off plugins that are set up", async () => {
   instances = [{ id: 1, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] }];
   renderWizard();
   expect(await screen.findByRole("link", { name: "✓ lumiverse" })).toBeInTheDocument();
+});
+
+test("the rail flags a plugin that can't reach its app instead of ticking it off", async () => {
+  const router = createMemoryRouter(
+    [{ path: "/welcome", element: <Welcome />, children: [{ path: "setup/:plugin", element: <SetUpPlugins /> }] }],
+    { initialEntries: ["/welcome/setup/lumiverse"] },
+  );
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("connection refused")).toBeInTheDocument();
+  instances = [{ id: 9, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] }];
+  expect(await screen.findByRole("link", { name: "! lumiverse" })).toBeInTheDocument();
 });
 
 function renderResume() {

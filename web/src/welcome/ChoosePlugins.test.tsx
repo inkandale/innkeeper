@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -60,13 +60,15 @@ function SetupStep() {
   return <p>setup step: {cached.map((p) => p.name).join(",")}</p>;
 }
 
-function renderStep() {
+function renderStep(at = "/welcome/plugins") {
   const router = createMemoryRouter(
     [
       { path: "/welcome/plugins", element: <ChoosePlugins /> },
       { path: "/welcome/setup", element: <SetupStep /> },
+      { path: "/welcome/ai", element: <ChoosePlugins ai /> },
+      { path: "/welcome/ai/setup", element: <SetupStep /> },
     ],
-    { initialEntries: ["/welcome/plugins"] },
+    { initialEntries: [at] },
   );
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -180,7 +182,7 @@ test("choosing a plugin that needs another chooses that one too", async () => {
     { ...offer("ai", "AI"), title: "AI", capabilities: ["ai"] } as (typeof offers)[number],
   ];
   const user = userEvent.setup();
-  renderStep();
+  renderStep("/welcome/ai");
   expect(await screen.findByText("Needs AI")).toBeInTheDocument();
   const forge = screen.getByRole("checkbox", { name: "Forge" });
   await vi.waitFor(() => expect(forge).toBeEnabled());
@@ -189,6 +191,17 @@ test("choosing a plugin that needs another chooses that one too", async () => {
   await user.click(screen.getByRole("button", { name: "Install and continue" }));
   expect(await screen.findByText(/^setup step/)).toBeInTheDocument();
   expect(installs.map((i) => i.path).sort()).toEqual(["/api/plugins/ai/install", "/api/plugins/forge-ai/install"]);
+});
+
+test("connecting an app leaves AI features for the end, and the end offers only those", async () => {
+  offers = [...offers, { ...offer("forge-ai", "AI"), title: "Forge" }];
+  renderStep();
+  expect(await screen.findByRole("checkbox", { name: "lumiverse" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Forge" })).not.toBeInTheDocument();
+  cleanup();
+  renderStep("/welcome/ai");
+  expect(await screen.findByRole("checkbox", { name: "Forge" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "lumiverse" })).not.toBeInTheDocument();
 });
 
 test("the setup step opens with the plugins just installed already loaded", async () => {

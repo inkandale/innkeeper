@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/inkandale/innkeeper/cardhash"
+	"github.com/inkandale/innkeeper/internal/enrich"
 	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/plugins"
 )
@@ -941,5 +942,47 @@ func TestReconcilePullsCardWithWorldBooks(t *testing.T) {
 		if lb.AutoBound || lb.AutoImported {
 			t.Errorf("world book %s was applied: %+v", lb.RemoteID, lb)
 		}
+	}
+}
+
+// Cards a sync imports or pulls an app edit into get scored, as imported
+// cards do, rather than waiting for the hourly sweep.
+func TestReconcileQueuesEnrichForCardsItChanged(t *testing.T) {
+	e := setup(t, nil)
+	linter, err := e.reg.CreateInstance(e.ctx, plugins.NewInstance{Plugin: "linter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reg.UpdateInstance(e.ctx, linter, plugins.InstanceEdit{EnrichOnChange: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	b := e.push(e.card)
+	e.editRemote(b.RemoteID, "description", "Edited in the app.")
+	e.appCard("r9", map[string]any{"name": "Lia", "description": liaText}, nil)
+	snap, err := e.s.Reconcile(e.ctx, ReconcileParams{InstanceID: e.inst, Apply: ApplyObvious}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Totals["auto_pulled"] != 1 || snap.Totals["auto_imported"] != 1 {
+		t.Fatalf("totals %v", snap.Totals)
+	}
+	want := []int64{e.card, e.bindingOf("r9").CardID}
+	slices.Sort(want)
+	var inst int64
+	var p enrich.Payload
+	if err := e.pool.QueryRow(e.ctx, `SELECT instance_id, payload FROM job WHERE kind = $1`, enrich.Kind).Scan(&inst, &p); err != nil {
+		t.Fatalf("enrich job: %v", err)
+	}
+	if inst != linter || !slices.Equal(p.CardIDs, want) {
+		t.Fatalf("enrich job on %d for %v, want %d for %v", inst, p.CardIDs, linter, want)
+	}
+
+	// A second sync changes nothing, so it queues nothing more.
+	if _, err := e.s.Reconcile(e.ctx, ReconcileParams{InstanceID: e.inst, Apply: ApplyObvious}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := e.pool.QueryRow(e.ctx, `SELECT count(*) FROM job WHERE kind = $1`, enrich.Kind).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("enrich jobs %d, %v", n, err)
 	}
 }

@@ -88,8 +88,13 @@ func setup(t *testing.T, config map[string]any) *env {
 	archive := *m
 	archive.Name, archive.Capabilities = "archive", []string{"import"}
 	archive.Command = []string{m.Command[0], "-caps=import", "-name=archive"}
+	// linter is the fake as an enrich plugin; a test gives it an instance.
+	linter := *m
+	linter.Name, linter.Capabilities = "linter", []string{"enrich"}
+	linter.Command = []string{m.Command[0], "-caps=enrich", "-name=linter"}
 	reg := plugins.New(pool, map[string]*protocol.Manifest{
 		"fake": m, "sites": &sites, "upstream": &upstream, "brokenup": &brokenup, "brokenagain": &brokenagain, "archive": &archive,
+		"linter": &linter,
 	}, store, box)
 	mgr := pluginhost.NewManager(noCore, time.Minute, quiet)
 	t.Cleanup(mgr.Close)

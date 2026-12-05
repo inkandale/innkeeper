@@ -9,7 +9,9 @@ import (
 	"slices"
 
 	"github.com/inkandale/innkeeper/cardhash"
+	"github.com/inkandale/innkeeper/internal/jobs"
 	"github.com/inkandale/innkeeper/internal/library"
+	"github.com/inkandale/innkeeper/internal/libsettings"
 	"github.com/inkandale/innkeeper/internal/merge"
 	"github.com/inkandale/innkeeper/internal/pluginhost"
 	"github.com/inkandale/innkeeper/protocol"
@@ -492,10 +494,20 @@ func (s *Service) Reconcile(ctx context.Context, p ReconcileParams, progress fun
 		imported := map[string]bool{}
 		s.autoApply(ctx, lorebookKind, p.InstanceID, bookIdx, bookIdx, snap.Lorebooks, imported)
 		// The index was read before this run applied anything; an applied card isn't unpushed.
-		for id := range s.autoApply(ctx, cardKind, p.InstanceID, cardIdx, bookIdx, snap.Items, imported) {
+		var changed []int64
+		for id, wrote := range s.autoApply(ctx, cardKind, p.InstanceID, cardIdx, bookIdx, snap.Items, imported) {
 			cardIdx.remoteOf[id] = ""
+			if wrote {
+				changed = append(changed, id)
+			}
 		}
 		maps.Copy(snap.Totals, autoTotals(snap.Items, snap.Lorebooks))
+		// Scoring never fails a sync; the hourly sweep picks up what this misses.
+		if len(changed) > 0 {
+			if err := libsettings.New(s.lib, s.reg).EnqueueEnrichOnChange(ctx, jobs.New(s.pool), changed); err != nil {
+				s.log.Warn("reconcile: queue scoring", "err", err)
+			}
+		}
 	}
 	snap.Missing = missing(cardIdx, listed)
 	snap.Unpushed = unpushed(cardIdx)
@@ -577,7 +589,8 @@ func unpushed(idx index) []int64 {
 
 // autoApply binds each exact item, keeping the library's copy, and imports
 // each new one, when its world books are all exact, new, or bound without
-// drift. It returns the card IDs it applied. It resolves with the hashes this
+// drift. It returns the card IDs it applied, true for those it imported or
+// pulled the app's edits into. It resolves with the hashes this
 // run read, so an item that changed since is left for the owner, and it never
 // changes an existing library item. A failure leaves the item as it was.
 // imported holds the kind:app_hash of each item imported this run; a copy of
@@ -646,7 +659,7 @@ items:
 		if it.AutoImported {
 			imported[k.Name+":"+it.AppHash] = true
 		}
-		applied[res.CardID] = true
+		applied[res.CardID] = it.AutoImported || pull
 		if pull {
 			// Its world books were skipped, so there is nothing to record for them.
 			continue

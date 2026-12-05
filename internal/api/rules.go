@@ -15,11 +15,13 @@ import (
 	"github.com/inkandale/innkeeper/protocol"
 )
 
-// ruleItem is a rule and what it has done.
-// It copies library.Rule's fields rather than embed it: huma can't add $schema
+// RuleFields is library.RuleSpec without its methods: huma can't add $schema
 // beside an embedded type that has methods.
+type RuleFields library.RuleSpec
+
+// ruleItem is a rule and what it has done.
 type ruleItem struct {
-	library.RuleSpec
+	RuleFields
 	ID          int64               `json:"id"`
 	SavedSearch string              `json:"saved_search" doc:"Its saved search's name."`
 	Affected    []library.RuleCount `json:"affected" doc:"How many cards it has archived or collected, by library."`
@@ -133,7 +135,7 @@ func (s *Server) ruleItems(ctx context.Context, rules []library.Rule) ([]ruleIte
 	}
 	out := make([]ruleItem, len(rules))
 	for i, r := range rules {
-		out[i] = ruleItem{RuleSpec: r.RuleSpec, ID: r.ID, SavedSearch: r.SavedSearch, Affected: []library.RuleCount{}}
+		out[i] = ruleItem{RuleFields: RuleFields(r.RuleSpec), ID: r.ID, SavedSearch: r.SavedSearch, Affected: []library.RuleCount{}}
 		for _, c := range counts {
 			if c.Rule == r.ID {
 				out[i].Affected = append(out[i].Affected, c)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/inkandale/innkeeper/internal/bulk"
 	"github.com/inkandale/innkeeper/internal/jobs"
+	"github.com/inkandale/innkeeper/internal/library"
 	"github.com/inkandale/innkeeper/internal/plugins"
 	"github.com/inkandale/innkeeper/protocol"
 )
@@ -171,7 +172,7 @@ func TestHideRunsWhereARuleHasWorkThoughDuplicatesAreOff(t *testing.T) {
 	var r ruleItem
 	e.call("POST", "/rules", map[string]any{"name": "Junk", "saved_search_id": ss.ID, "action": "archive", "all_libraries": true, "enabled": false}, 201, &r)
 	e.call("POST", "/libraries/1/hide", nil, 400, nil) // disabled
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	spec.Enabled = true
 	e.call("PUT", fmt.Sprintf("/rules/%d", r.ID), spec, 200, nil)
 	e.call("POST", "/libraries/1/hide", nil, 202, nil)

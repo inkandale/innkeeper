@@ -61,7 +61,7 @@ func (e *testEnv) newRule(name string, filter, rule map[string]any) ruleItem {
 // putRule saves r with change made to its spec.
 func (e *testEnv) putRule(r ruleItem, change func(*library.RuleSpec)) ruleItem {
 	e.t.Helper()
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	change(&spec)
 	var out ruleItem
 	e.call("PUT", fmt.Sprintf("/rules/%d", r.ID), spec, 200, &out)
@@ -116,7 +116,7 @@ func TestRulesRefuseAWrongScopeOrActionAndGuardTheirSearch(t *testing.T) {
 	var r ruleItem
 	e.call("POST", "/rules", collect, 201, &r)
 
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	spec.Action, spec.CollectionID, spec.AllLibraries = "archive", nil, true
 	e.call("PUT", fmt.Sprintf("/rules/%d", r.ID), spec, 400, nil)
 	e.call("PUT", fmt.Sprintf("/rules/%d", r.ID), map[string]any{"name": "Collect elves", "saved_search_id": ss.ID,
@@ -161,7 +161,7 @@ func TestRulePreviewCountsWhatTheJobThenDoesAndChangesNothing(t *testing.T) {
 		}
 		return out[0]
 	}
-	p := preview(r.RuleSpec)
+	p := preview(library.RuleSpec(r.RuleFields))
 	if p.Apply.Total != 2 || len(p.Apply.Hits) != 2 || p.GiveBack.Total != 0 {
 		t.Fatalf("preview %+v", p)
 	}
@@ -184,7 +184,7 @@ func TestRulePreviewCountsWhatTheJobThenDoesAndChangesNothing(t *testing.T) {
 	// A narrower search would give one back, without saving.
 	var narrow savedSearchItem
 	e.call("POST", "/saved-searches", map[string]any{"name": "Junk one", "filter": map[string]any{"name": "junk one"}}, 201, &narrow)
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	spec.SavedSearchID = narrow.ID
 	if p := preview(spec); p.Apply.Total != 0 || p.GiveBack.Total != 1 || p.GiveBack.Hits[0].ID != two {
 		t.Fatalf("narrower preview %+v", p)
@@ -296,7 +296,7 @@ func TestRulePreviewLeavesOutGiveBackAnotherArchiveRuleHolds(t *testing.T) {
 
 	var none savedSearchItem
 	e.call("POST", "/saved-searches", map[string]any{"name": "None", "filter": map[string]any{"name": "zzz"}}, 201, &none)
-	spec := first.RuleSpec
+	spec := library.RuleSpec(first.RuleFields)
 	spec.SavedSearchID = none.ID
 	var out []rulePreview
 	e.call("POST", "/rules/preview", map[string]any{"id": first.ID, "rule": spec}, 200, &out)
@@ -308,10 +308,10 @@ func TestRulePreviewLeavesOutGiveBackAnotherArchiveRuleHolds(t *testing.T) {
 func TestRulePreviewRefusesWhatASaveRefuses(t *testing.T) {
 	e := newEnv(t)
 	r := e.newRule("Junk", map[string]any{"name": "junk"}, map[string]any{"action": "archive", "all_libraries": true, "enabled": false})
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	spec.AllLibraries, spec.Libraries = false, []int64{999}
 	e.call("POST", "/rules/preview", map[string]any{"rule": spec}, 422, nil)
-	spec = r.RuleSpec
+	spec = library.RuleSpec(r.RuleFields)
 	spec.Action, spec.CollectionID = "collect", nil
 	e.call("POST", "/rules/preview", map[string]any{"id": r.ID, "rule": spec}, 422, nil)
 }
@@ -325,7 +325,7 @@ func TestTurningOnAPushRuleSyncsItsApp(t *testing.T) {
 	var missing map[string]any
 	e.call("POST", "/rules", map[string]any{"name": "Nowhere", "saved_search_id": 1, "action": "push", "instance_id": 999999, "all_libraries": true, "enabled": false}, 404, &missing)
 	r := e.newRule("Wholesome", map[string]any{"tag": "wholesome"}, map[string]any{"action": "push", "instance_id": inst, "all_libraries": true, "enabled": false})
-	spec := r.RuleSpec
+	spec := library.RuleSpec(r.RuleFields)
 	spec.Enabled = true
 	e.call("PUT", fmt.Sprintf("/rules/%d", r.ID), spec, 200, &r)
 	eventually(t, "pushed the matching card", func() bool {
@@ -347,12 +347,12 @@ func TestPushRulePreviewCountsBlockedCards(t *testing.T) {
 	e.call("POST", "/cards", map[string]any{"data": map[string]any{"name": "Brakka", "tags": []string{"wholesome", "nsfw"}}}, 201, nil)
 	e.call("POST", "/cards", map[string]any{"data": map[string]any{"name": "Carrow", "tags": []string{"wholesome"}}}, 201, nil)
 	block := e.newRule("No NSFW", map[string]any{"tag": "nsfw"}, map[string]any{"action": "block", "instance_id": inst, "all_libraries": true, "enabled": false})
-	spec := block.RuleSpec
+	spec := library.RuleSpec(block.RuleFields)
 	spec.Enabled = true
 	e.call("PUT", fmt.Sprintf("/rules/%d", block.ID), spec, 200, nil)
 	push := e.newRule("Wholesome", map[string]any{"tag": "wholesome"}, map[string]any{"action": "push", "instance_id": inst, "all_libraries": true, "enabled": false})
 	var out []rulePreview
-	e.call("POST", "/rules/preview", map[string]any{"id": push.ID, "rule": push.RuleSpec}, 200, &out)
+	e.call("POST", "/rules/preview", map[string]any{"id": push.ID, "rule": library.RuleSpec(push.RuleFields)}, 200, &out)
 	if len(out) != 1 || out[0].Apply.Total != 1 || out[0].Blocked != 1 {
 		t.Fatalf("preview = %+v", out)
 	}

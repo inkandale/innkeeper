@@ -89,7 +89,12 @@ func (s *Server) ensureSetupCode() string {
 	}
 	if time.Since(s.setupLogged) >= setupLogEvery {
 		s.setupLogged = time.Now()
-		s.Log.Warn("server is unclaimed; open /setup and enter the setup code", "code", s.setupCode)
+		attrs := []any{"code", s.setupCode}
+		if s.PublicURL != "" {
+			// In the fragment, so a proxy in front of the server never logs it.
+			attrs = append(attrs, "url", strings.TrimSuffix(s.PublicURL, "/")+"/setup#code="+s.setupCode)
+		}
+		s.Log.Warn("server is unclaimed; open /setup and enter the setup code", attrs...)
 	}
 	return s.setupCode
 }

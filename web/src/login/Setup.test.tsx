@@ -17,14 +17,14 @@ const form = {
   required: ["password", "confirm"],
 };
 
-function renderSetup() {
+function renderSetup(at = "/setup") {
   const router = createMemoryRouter(
     [
       { path: "/setup", element: <Setup /> },
       { path: "/", element: <p>home page</p> },
       { path: "/login", element: <p>login page</p> },
     ],
-    { initialEntries: ["/setup"] },
+    { initialEntries: [at] },
   );
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -107,4 +107,10 @@ test("several login plugins are offered by title", async () => {
   );
   renderSetup();
   expect(await screen.findByRole("button", { name: "OpenID Connect" })).toBeInTheDocument();
+});
+
+test("the link from the server log fills in the setup code", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json([{ plugin: "password-login", form }])));
+  renderSetup("/setup#code=ABCD-EFGH");
+  expect(await screen.findByLabelText("Setup code")).toHaveValue("ABCD-EFGH");
 });

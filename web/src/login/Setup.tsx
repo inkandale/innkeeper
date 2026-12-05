@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { api, ApiError, firstLoginDocs, must, mustOk } from "../api/client";
 import { formFields } from "./fields";
 import { Loading } from "../shell/Loading";
@@ -56,6 +56,8 @@ export function Setup() {
 
 function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
   const navigate = useNavigate();
+  // The server log's link carries the code in the fragment.
+  const linked = new URLSearchParams(useLocation().hash.slice(1)).get("code") ?? "";
   const fields = formFields(form);
   const claim = useMutation({
     mutationFn: async (data: FormData) => {
@@ -73,14 +75,16 @@ function ClaimForm({ plugin, form }: { plugin: string; form: unknown }) {
 
   return (
     <form onSubmit={submit} className="login-form">
-      <p>Enter the setup code from the server log, then choose your password. To find it, run:</p>
+      <p>
+        Open the link in the server log, or enter the setup code from it, then choose your password. To find it, run:
+      </p>
       <pre className="hint">docker compose logs api | grep "setup code"</pre>
       <p className="hint">
         On Kubernetes: <code>kubectl logs deploy/innkeeper -c api | grep "setup code"</code>
       </p>
       <label>
         Setup code
-        <input className="input" name="code" required autoComplete="off" />
+        <input className="input" name="code" required autoComplete="off" defaultValue={linked} />
       </label>
       {fields.map((f) => (
         <label key={f.name}>

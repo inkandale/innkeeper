@@ -129,9 +129,11 @@ docker compose logs api | grep "setup code"
 ```
 
 On Kubernetes, `kubectl logs deploy/innkeeper -c api` shows the same line.
-Open the site, which sends you to `/setup`, and enter the code with a
-password. This creates a login with the bundled `password-login` plugin and
-opens the setup wizard (see [Web UI](using.md#web-ui)).
+With `INNKEEPER_PUBLIC_URL` set, as Compose sets it, the line also has a
+`url` that opens `/setup` with the code filled in. Otherwise open the site,
+which sends you to `/setup`, and enter the code. Then choose a password.
+This creates a login with the bundled `password-login` plugin and opens the
+setup wizard (see [Web UI](using.md#web-ui)).
 The code changes each time the API restarts. Add other login providers, such
 as OIDC, in Settings after setup.
 

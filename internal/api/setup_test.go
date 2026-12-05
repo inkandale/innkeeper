@@ -215,8 +215,24 @@ func TestSetupLogsTheCodeAgainWhenOpened(t *testing.T) {
 	e.s.setupLogged = time.Now().Add(-setupLogEvery)
 	e.call("GET", "/setup", nil, http.StatusOK, nil)
 	e.call("GET", "/setup", nil, http.StatusOK, nil)
-	if n := strings.Count(buf.String(), e.s.currentSetupCode()); n != 1 {
+	if n := strings.Count(buf.String(), "setup code"); n != 1 {
 		t.Fatalf("logged the code %d times: %q", n, buf.String())
+	}
+}
+
+// The log names a link with the code filled in, in the fragment so no proxy
+// in front of the server logs it.
+func TestSetupLogsALinkWithTheCode(t *testing.T) {
+	e := unclaimedEnv(t)
+	e.s.PublicURL = "https://innkeeper.example.com"
+	var buf bytes.Buffer
+	e.s.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	if err := e.s.Bootstrap(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	want := "https://innkeeper.example.com/setup#code=" + e.s.currentSetupCode()
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("log %q lacks %q", buf.String(), want)
 	}
 }
 

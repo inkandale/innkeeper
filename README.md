@@ -39,9 +39,9 @@ docker compose up -d
 docker compose logs api | grep "setup code"
 ```
 
-Open `http://localhost:8080`, enter the setup code, and choose a password.
-The setup wizard then installs plugins for your apps and brings in your
-cards.
+Open the `url` from that line, which fills in the setup code, and choose a
+password. The setup wizard then connects the app you chat in and brings in
+your cards.
 
 If an app runs on the same machine as Innkeeper, give its address as
 `host.docker.internal` rather than `localhost`. Inside the container,

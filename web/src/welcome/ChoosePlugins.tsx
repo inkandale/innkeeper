@@ -39,10 +39,13 @@ export function ChoosePlugins() {
       }
       return failed;
     },
-    onSuccess: (failed) => {
+    onSuccess: async (failed) => {
       setErrors(failed);
-      qc.invalidateQueries({ queryKey: ["plugins"] });
-      qc.invalidateQueries({ queryKey: ["instances"] });
+      // The setup step renders from these lists, so a stale one would skip what was just installed.
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["plugins"], refetchType: "all" }),
+        qc.invalidateQueries({ queryKey: ["instances"], refetchType: "all" }),
+      ]);
       if (Object.keys(failed).length === 0) navigate("/welcome/setup");
     },
   });

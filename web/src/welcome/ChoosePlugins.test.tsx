@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router";
+import { pluginsQuery } from "../api/queries";
 import { ChoosePlugins } from "./ChoosePlugins";
 
 function json(body: unknown, status = 200) {
@@ -36,8 +37,11 @@ beforeEach(() => {
           },
         ]);
       if (u.pathname === "/api/plugins" && pluginsHang) return new Promise<Response>(() => {});
-      if (u.pathname === "/api/plugins")
-        return json(pluginsBody);
+      if (u.pathname === "/api/plugins") {
+        const body = pluginsBody;
+        if (installs.length) await new Promise((r) => setTimeout(r, 50));
+        return json(body);
+      }
       if (req.method === "POST") {
         installs.push({ path: u.pathname, body: await req.json() });
         return installStatus === 204
@@ -50,11 +54,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** SetupStep stands in for the next step, which renders from whatever plugin list is cached when it mounts. */
+function SetupStep() {
+  const cached = useQueryClient().getQueryData(pluginsQuery.queryKey) ?? [];
+  return <p>setup step: {cached.map((p) => p.name).join(",")}</p>;
+}
+
 function renderStep() {
   const router = createMemoryRouter(
     [
       { path: "/welcome/plugins", element: <ChoosePlugins /> },
-      { path: "/welcome/setup", element: <p>setup step</p> },
+      { path: "/welcome/setup", element: <SetupStep /> },
     ],
     { initialEntries: ["/welcome/plugins"] },
   );
@@ -76,7 +86,7 @@ test("groups the catalog and installs the chosen plugins", async () => {
   expect(installed).toBeDisabled();
   await user.click(screen.getByRole("checkbox", { name: "lumiverse" }));
   await user.click(screen.getByRole("button", { name: "Install and continue" }));
-  expect(await screen.findByText("setup step")).toBeInTheDocument();
+  expect(await screen.findByText(/^setup step/)).toBeInTheDocument();
   expect(installs).toEqual([{ path: "/api/plugins/lumiverse/install", body: { source: "official", version: "0.1.0" } }]);
 });
 
@@ -102,7 +112,7 @@ test("recommended plugins start chosen, and the rest wait under More plugins", a
   expect(lint).toBeVisible();
   await user.click(screen.getByRole("checkbox", { name: "sillytavern" }));
   await user.click(screen.getByRole("button", { name: "Install and continue" }));
-  expect(await screen.findByText("setup step")).toBeInTheDocument();
+  expect(await screen.findByText(/^setup step/)).toBeInTheDocument();
   expect(installs.map((i) => i.path)).toEqual(["/api/plugins/sillytavern/install"]);
 });
 
@@ -177,6 +187,16 @@ test("choosing a plugin that needs another chooses that one too", async () => {
   await user.click(forge);
   expect(screen.getByRole("checkbox", { name: "AI" })).toBeChecked();
   await user.click(screen.getByRole("button", { name: "Install and continue" }));
-  expect(await screen.findByText("setup step")).toBeInTheDocument();
+  expect(await screen.findByText(/^setup step/)).toBeInTheDocument();
   expect(installs.map((i) => i.path).sort()).toEqual(["/api/plugins/ai/install", "/api/plugins/forge-ai/install"]);
+});
+
+test("the setup step opens with the plugins just installed already loaded", async () => {
+  const user = userEvent.setup();
+  renderStep();
+  await vi.waitFor(() => expect(screen.getByRole("checkbox", { name: "card-import" })).toBeChecked());
+  await user.click(screen.getByRole("checkbox", { name: "sillytavern" }));
+  pluginsBody = [...pluginsBody, { name: "sillytavern", source: "official", builtin: false, version: "0.1.0", capabilities: ["pull", "push"], secrets: [] }];
+  await user.click(screen.getByRole("button", { name: "Install and continue" }));
+  expect(await screen.findByText("setup step: card-import,sillytavern")).toBeInTheDocument();
 });

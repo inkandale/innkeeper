@@ -127,6 +127,13 @@ func TestMCPCards(t *testing.T) {
 	if got := tool(t, s, "search_cards", map[string]any{"query": map[string]any{"text": "Brakka"}}, false); !strings.Contains(got, "Brakka") {
 		t.Fatalf("search = %s", got)
 	}
+	// text is shorthand for query.text, the call a client makes first.
+	if got := tool(t, s, "search_cards", map[string]any{"text": "Brakka"}, false); !strings.Contains(got, "Brakka") {
+		t.Fatalf("search by text = %s", got)
+	}
+	if got := tool(t, s, "search_cards", map[string]any{"text": "Zorvath"}, false); strings.Contains(got, "Brakka") {
+		t.Fatalf("search by other text = %s", got)
+	}
 	tool(t, s, "get_history", map[string]any{"kind": "card", "id": c.ID}, false)
 	tool(t, s, "restore_revision", map[string]any{"kind": "card", "id": c.ID, "revision_id": c.Revision.ID,
 		"base_revision_id": c.Revision.ID + 1}, false)

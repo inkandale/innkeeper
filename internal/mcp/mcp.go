@@ -168,8 +168,9 @@ func Call(ctx context.Context, api http.Handler, t tier.Tier, name string, args 
 // and jobs are its routes that queue a job, for start_job. Clients
 // authenticate with an API token or an OAuth access token; each sees the
 // built-in and plugin tools its tier allows. resourceMetadata, if set, is
-// named in the 401 so clients can find the OAuth server.
-func New(api http.Handler, jobs []JobRoute, a *iauth.Auth, log *slog.Logger, resourceMetadata string) http.Handler {
+// named in the 401 so clients can find the OAuth server. version is what
+// clients are told the server is.
+func New(api http.Handler, jobs []JobRoute, a *iauth.Auth, log *slog.Logger, resourceMetadata, version string) http.Handler {
 	// Stateless servers are built per request; the cache keeps that cheap.
 	cache := sdk.NewSchemaCache()
 	// Built once per tier, so the cache sees the same schemas each request.
@@ -189,7 +190,7 @@ func New(api http.Handler, jobs []JobRoute, a *iauth.Auth, log *slog.Logger, res
 			return nil
 		}
 		token, _ := info.Extra["token"].(string)
-		s := sdk.NewServer(&sdk.Implementation{Name: "innkeeper", Version: "0.1.0"}, &sdk.ServerOptions{SchemaCache: cache})
+		s := sdk.NewServer(&sdk.Implementation{Name: "innkeeper", Version: version}, &sdk.ServerOptions{SchemaCache: cache})
 		taken := map[string]bool{"start_job": true}
 		all := tools
 		if tl, ok := startJobs[t]; ok {

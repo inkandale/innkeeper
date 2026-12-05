@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -576,5 +577,23 @@ func TestMCPFindsSimilarAndRelatedCards(t *testing.T) {
 	}
 	if got := tool(t, s, "find_related_cards", map[string]any{"card_id": me.ID, "group": "creator"}, false); !strings.Contains(got, "Dorna") {
 		t.Fatalf("find_related_cards = %s", got)
+	}
+}
+
+// MCP clients and the served API spec name the running release, not a fixed number.
+func TestMCPAndSpecReportTheServerVersion(t *testing.T) {
+	e := newEnv(t)
+	e.s.Version = "1.2.3"
+	e.srv.Close()
+	e.srv = httptest.NewServer(e.s.Handler())
+	if got := e.mcpClient(tier.Read).InitializeResult().ServerInfo.Version; got != "1.2.3" {
+		t.Errorf("MCP server version %q", got)
+	}
+	var spec struct {
+		Info struct{ Version string } `json:"info"`
+	}
+	e.call("GET", "/openapi.json", nil, http.StatusOK, &spec)
+	if spec.Info.Version != "1.2.3" {
+		t.Errorf("spec version %q", spec.Info.Version)
 	}
 }

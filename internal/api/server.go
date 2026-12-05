@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,10 +164,10 @@ func orEmpty[T any](s []T) []T {
 	return s
 }
 
-// config is the API's Huma config. Its server URL makes the docs page load
-// the spec from under /api.
-func config() huma.Config {
-	cfg := huma.DefaultConfig("Innkeeper", "0.1.0")
+// config is the API's Huma config for Innkeeper's version. Its server URL
+// makes the docs page load the spec from under /api.
+func config(version string) huma.Config {
+	cfg := huma.DefaultConfig("Innkeeper", version)
 	cfg.Servers = []*huma.Server{{URL: "/api"}}
 	cfg.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"token":   {Type: "http", Scheme: "bearer"},
@@ -214,7 +215,8 @@ func (s *Server) routes(api huma.API) {
 // Spec returns the OpenAPI spec as indented JSON, without a database or
 // plugins.
 func Spec() ([]byte, error) {
-	api := humago.New(http.NewServeMux(), config())
+	// "dev", not the build's version, so the checked-in spec doesn't change with each release.
+	api := humago.New(http.NewServeMux(), config("dev"))
 	s := &Server{Lib: &library.Library{}}
 	s.routes(api)
 	return json.MarshalIndent(api.OpenAPI(), "", "  ")
@@ -229,7 +231,7 @@ func (s *Server) APIHandler() *http.ServeMux {
 
 func (s *Server) apiHandler() (*http.ServeMux, huma.API) {
 	apiMux := http.NewServeMux()
-	api := humago.New(apiMux, config())
+	api := humago.New(apiMux, config(cmp.Or(s.Version, "dev")))
 	api.UseMiddleware(s.authenticate(api))
 	s.routes(api)
 	s.fileRoutes(apiMux)
@@ -292,7 +294,7 @@ func (s *Server) Handler() http.Handler {
 	// Browsers arrive here from a login provider; it isn't part of the API.
 	mux.HandleFunc("GET /auth/{id}/callback", s.callback)
 	s.oauthRoutes(mux)
-	mux.Handle("/mcp", mcp.New(apiMux, jobRoutes(api), s.Auth, s.Log, s.resourceMetadataURL()))
+	mux.Handle("/mcp", mcp.New(apiMux, jobRoutes(api), s.Auth, s.Log, s.resourceMetadataURL(), cmp.Or(s.Version, "dev")))
 	if s.UI != nil {
 		// Not "GET /": that conflicts with the method-less "/api/".
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

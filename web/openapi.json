@@ -6509,7 +6509,7 @@
   },
   "info": {
     "title": "Innkeeper",
-    "version": "0.1.0"
+    "version": "dev"
   },
   "openapi": "3.1.0",
   "paths": {

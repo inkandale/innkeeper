@@ -9,6 +9,11 @@ const tiers: Tier[] = ["read", "write", "destructive"];
 
 const when = (t?: string) => (t ? new Date(t).toLocaleString() : "never");
 
+const mcpURL = () => `${location.origin}/mcp`;
+
+/** claudeCommand adds this server to Claude Code as an MCP server that sends the token. */
+const claudeCommand = (secret: string) => `claude mcp add --transport http innkeeper ${mcpURL()} --header "Authorization: Bearer ${secret}"`;
+
 export function Access() {
   const [ask, dialog] = useConfirm();
   const qc = useQueryClient();
@@ -68,6 +73,11 @@ export function Access() {
           <button type="button" className="button" onClick={() => navigator.clipboard?.writeText(create.data.secret)}>
             Copy
           </button>
+          <p>To connect Claude Code with it, run:</p>
+          <code>{claudeCommand(create.data.secret)}</code>
+          <button type="button" className="button" onClick={() => navigator.clipboard?.writeText(claudeCommand(create.data.secret))}>
+            Copy command
+          </button>
           <button type="button" className="button" onClick={() => create.reset()}>
             Done
           </button>
@@ -113,7 +123,10 @@ export function Access() {
       </table>
 
       <h2>OAuth clients</h2>
-      <p className="muted">MCP clients and ink logins you approved.</p>
+      <p className="muted">
+        MCP clients and ink logins you approved. To connect claude.ai or another client that signs in, add{" "}
+        <code>{mcpURL()}</code> as a custom connector; it needs no token.
+      </p>
       <table>
         <thead>
           <tr>

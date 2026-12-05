@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { Welcome } from "./Welcome";
+import { ResumeWizard, Welcome } from "./Welcome";
 
 function json(body: unknown) {
   return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -13,9 +13,11 @@ const titled = <P extends { name: string }>(plugins: P[]) => plugins.map((p) => 
 
 let sent: { method: string; path: string; body: unknown }[];
 let instances: unknown[];
+let lumiverse: boolean;
 beforeEach(() => {
   sent = [];
   instances = [];
+  lumiverse = true;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
@@ -24,7 +26,7 @@ beforeEach(() => {
         return json(titled([
           { name: "lumiverse", source: "official", builtin: false, version: "1", capabilities: ["push", "pull"], secrets: [] },
           { name: "card-codec", source: "builtin", builtin: true, version: "1", capabilities: ["codec"], secrets: [] },
-        ]));
+        ].filter((p) => lumiverse || p.name !== "lumiverse")));
       if (u.pathname === "/api/instances") return json(instances);
       const body = await req.json();
       sent.push({ method: req.method, path: u.pathname, body });
@@ -70,4 +72,31 @@ test("the rail ticks off plugins that are set up", async () => {
   instances = [{ id: 1, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] }];
   renderWizard();
   expect(await screen.findByRole("link", { name: "✓ lumiverse" })).toBeInTheDocument();
+});
+
+function renderResume() {
+  const router = createMemoryRouter(
+    [
+      { path: "/welcome", element: <ResumeWizard /> },
+      { path: "/welcome/plugins", element: <p>plugins step</p> },
+      { path: "/welcome/setup", element: <p>setup step</p> },
+    ],
+    { initialEntries: ["/welcome"] },
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+test("the wizard resumes at setting up plugins once some are installed", async () => {
+  renderResume();
+  expect(await screen.findByText("setup step")).toBeInTheDocument();
+});
+
+test("the wizard starts at choosing plugins when none are installed", async () => {
+  lumiverse = false;
+  renderResume();
+  expect(await screen.findByText("plugins step")).toBeInTheDocument();
 });

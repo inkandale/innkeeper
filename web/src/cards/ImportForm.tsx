@@ -22,12 +22,12 @@ export function importers(instances: Instance[] | null | undefined, plugins: Plu
 }
 
 /** JobLine is one job's live status, linking to its page. */
-export function JobLine({ label, id, to }: { label: string; id: number; to: string }) {
+export function JobLine({ label, id, to, text = importText }: { label: string; id: number; to: string; text?: (j: Job) => string }) {
   const j = useJob(id).data;
   return (
     <p>
       <Link to={to}>
-        {label}: {j && (importText(j) || [j.status, progressText(j)].filter(Boolean).join(" "))}
+        {label}: {j && (text(j) || [j.status, progressText(j)].filter(Boolean).join(" "))}
       </Link>
       {j?.error && <span className="error"> {j.error}</span>}
     </p>

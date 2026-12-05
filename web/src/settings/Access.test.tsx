@@ -61,3 +61,14 @@ test("creates a token up to the caller's tier and shows its secret once", async 
   await user.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.queryByText("ik_secret")).not.toBeInTheDocument();
 });
+
+test("a new token comes with the command that connects Claude Code", async () => {
+  const user = userEvent.setup();
+  renderAccess();
+  await user.type(await screen.findByLabelText("Token name"), "claude");
+  await user.click(screen.getByRole("button", { name: "Create" }));
+  expect(
+    await screen.findByText(`claude mcp add --transport http innkeeper ${location.origin}/mcp --header "Authorization: Bearer ik_secret"`),
+  ).toBeInTheDocument();
+  expect(screen.getByText(`${location.origin}/mcp`)).toBeInTheDocument();
+});

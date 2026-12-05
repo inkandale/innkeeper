@@ -132,7 +132,10 @@ export function ChoosePlugins() {
         Innkeeper keeps one library of your character cards and lorebooks, in step with the apps you chat in.
         Plugins add those apps, ways to bring cards in, and optional AI tools.
       </p>
-      <p className="muted">Pick what you use. You can add or remove plugins later in Settings.</p>
+      <p className="muted">
+        To start, you need one way to get cards in: the app you chat in, or Card import for files you already have.
+        Everything else is optional, and you can change plugins later in Settings.
+      </p>
       {catalog.isPending && <p className="muted">Reading the catalog…</p>}
       {(catalog.error ?? plugins.error) && <p className="error">{(catalog.error ?? plugins.error)!.message}</p>}
       {(catalog.data ?? [])
@@ -146,7 +149,7 @@ export function ChoosePlugins() {
       {(top.length ? top : more).map(group)}
       {top.length > 0 && more.length > 0 && (
         <details className="more">
-          <summary>More plugins</summary>
+          <summary>Optional extras</summary>
           {more.map(group)}
         </details>
       )}

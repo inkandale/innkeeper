@@ -90,7 +90,7 @@ test("groups the catalog and installs the chosen plugins", async () => {
   expect(installs).toEqual([{ path: "/api/plugins/lumiverse/install", body: { source: "official", version: "0.1.0" } }]);
 });
 
-test("recommended plugins start chosen, and the rest wait under More plugins", async () => {
+test("recommended plugins start chosen, and the rest wait under Optional extras", async () => {
   offers = [
     { ...offer("lumiverse", "Apps", true), capabilities: ["push", "pull"] },
     { ...offer("sillytavern", "Apps", true), capabilities: ["push", "pull"] },
@@ -108,7 +108,7 @@ test("recommended plugins start chosen, and the rest wait under More plugins", a
   const lint = screen.getByRole("checkbox", { name: "card-lint" });
   expect(lint).not.toBeChecked();
   expect(lint).not.toBeVisible();
-  await user.click(screen.getByText("More plugins"));
+  await user.click(screen.getByText("Optional extras"));
   expect(lint).toBeVisible();
   await user.click(screen.getByRole("checkbox", { name: "sillytavern" }));
   await user.click(screen.getByRole("button", { name: "Install and continue" }));
@@ -134,7 +134,7 @@ test("the Advanced category starts folded", async () => {
   offers = [offer("card-import", "Import", true), offer("chub-archive", "Advanced")];
   const user = userEvent.setup();
   renderStep();
-  await user.click(await screen.findByText("More plugins"));
+  await user.click(await screen.findByText("Optional extras"));
   const chub = screen.getByRole("checkbox", { name: "chub-archive" });
   expect(chub).not.toBeVisible();
   await user.click(screen.getByText("Advanced"));

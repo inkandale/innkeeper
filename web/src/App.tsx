@@ -32,7 +32,7 @@ import { Settings } from "./settings/Settings";
 import { BringInCards } from "./welcome/BringInCards";
 import { ChoosePlugins } from "./welcome/ChoosePlugins";
 import { SetUpPlugins } from "./welcome/SetUpPlugins";
-import { Welcome } from "./welcome/Welcome";
+import { ResumeWizard, Welcome } from "./welcome/Welcome";
 
 // RequireAuth checks the session. A 401 sends the browser to /login via the
 // client's middleware.
@@ -109,7 +109,7 @@ export const router = createBrowserRouter([
             path: "welcome",
             element: <Welcome />,
             children: [
-              { index: true, element: <Navigate to="plugins" replace /> },
+              { index: true, element: <ResumeWizard /> },
               { path: "plugins", element: <ChoosePlugins /> },
               { path: "setup", element: <SetUpPlugins /> },
               { path: "setup/:plugin", element: <SetUpPlugins /> },

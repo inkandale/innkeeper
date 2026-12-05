@@ -63,6 +63,17 @@ export function snapshotOf(job: { status: string; progress: unknown } | undefine
   return p && typeof p === "object" && "params" in p ? (p as Snapshot) : undefined;
 }
 
+/** syncSummary is what a sync did by itself, such as "2 imported, 1 bound", or "" when it did nothing. */
+export const syncSummary = (s: Snapshot) =>
+  [
+    [s.totals?.auto_imported, "imported"],
+    [s.totals?.auto_bound, "bound"],
+    [s.totals?.auto_pulled, "brought in from the app"],
+  ]
+    .filter(([n]) => n)
+    .map(([n, w]) => `${n} ${w}`)
+    .join(", ");
+
 /** findItem is the snapshot's app item of kind with remoteId; a world book may be nested under a character. */
 export function findItem(s: Snapshot, kind: Kind, remoteId: string): Item | undefined {
   for (const r of rows(s)) {

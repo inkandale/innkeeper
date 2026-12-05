@@ -49,10 +49,10 @@ beforeEach(() => {
         return json({ id: 9, plugin: "sillytavern", config: body.config, secrets: [], label: "sillytavern" });
       }
       if (u.pathname === "/api/instances") return json(instances);
-      if (u.pathname === "/api/instances/9/items") {
+      if (u.pathname === "/api/instances/9/cards") {
         sent.push({ method: "GET", path: u.pathname });
         return itemsStatus === 200
-          ? json([])
+          ? json([{ remote_id: "a.png", name: "Seraphina" }, { remote_id: "b.png", name: "Piko" }])
           : json({ title: "Bad Gateway", status: itemsStatus, detail: "connection refused" }, itemsStatus);
       }
       return json([]);
@@ -94,6 +94,7 @@ test("saves a pull plugin, checks the connection, and moves on", async () => {
   renderAt("/welcome/setup");
   const user = await saveSillyTavern();
   expect(await screen.findByText("✓ Connected")).toBeInTheDocument();
+  expect(screen.getByText(/Found 2 characters/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Next" }));
   expect(await screen.findByText("cards step")).toBeInTheDocument();
 });
@@ -106,7 +107,7 @@ test("a failed check shows its error and can be retried", async () => {
   expect(await screen.findByText("connection refused")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Skip" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Retry" }));
-  await vi.waitFor(() => expect(sent.filter((s) => s.path === "/api/instances/9/items")).toHaveLength(2));
+  await vi.waitFor(() => expect(sent.filter((s) => s.path === "/api/instances/9/cards")).toHaveLength(2));
 });
 
 test("a failed check can fix the saved instance's settings", async () => {

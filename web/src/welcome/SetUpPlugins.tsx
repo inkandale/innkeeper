@@ -7,6 +7,7 @@ import { InstanceForm } from "../settings/Instance";
 import { type InstanceInfo, type Plugin } from "../settings/Plugins";
 import type { Schema } from "../settings/SchemaForm";
 import { nextStep, setupPlugins } from "./wizard";
+import { count } from "../shell/count";
 import { Loading } from "../shell/Loading";
 
 /** SetUpPlugins sets up an instance of each chosen plugin, one plugin per page. */
@@ -44,7 +45,7 @@ function PluginStep({ plugin, done, next, skip }: { plugin: Plugin; done: Instan
   const [saved, setSaved] = useState<InstanceInfo>();
   const [editing, setEditing] = useState(false);
   const check = useMutation({
-    mutationFn: async (id: number) => must(await api.GET("/instances/{id}/items", { params: { path: { id } } })),
+    mutationFn: async (id: number) => must(await api.GET("/instances/{id}/cards", { params: { path: { id } } })),
     meta: { toast: false },
   });
   const afterSave = (inst: InstanceInfo) => {
@@ -87,6 +88,9 @@ function PluginStep({ plugin, done, next, skip }: { plugin: Plugin; done: Instan
         {check.isSuccess && (
           <>
             <p>✓ Connected</p>
+            <p className="muted">
+              Found {count(check.data?.length ?? 0, "character")} in {saved.label} to bring into your library.
+            </p>
             <button className="button primary" onClick={() => navigate(next)}>
               Next
             </button>

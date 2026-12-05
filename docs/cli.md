@@ -10,8 +10,11 @@ Every API token has a tier, and every route needs one:
 | `write` | Also changes to the library, which revision history can undo: edits, imports |
 | `destructive` | Also what Innkeeper can't undo, or what grants more access: pushes, unbinding, deleting collections, creating or changing plugin instances, managing tokens |
 
-`innkeeper token create <name>` makes a `read` token unless you name a tier.
-A token can't create one with a higher tier. A browser login has every tier.
+Create a token under Settings › Access, or with
+`innkeeper token create <name> [tier]`, which makes a `read` token unless you
+name a tier. With Compose, run it in the container:
+`docker compose exec api innkeeper token create <name>`. A token can't create
+one with a higher tier. A browser login has every tier.
 
 When a plugin call fails, only a `destructive` caller sees the plugin's reason,
 since it can name files on the server. Other tiers see which plugin failed,
@@ -21,11 +24,12 @@ and the reason goes to the server log.
 
 The API serves MCP at `/mcp`, so Claude can search and edit the library,
 push to apps, run imports, and set up plugins. Connect Claude Code with an
-API token; its tier decides which tools Claude sees:
+API token; its tier decides which tools Claude sees. Creating a token under
+Settings › Access shows this command filled in:
 
 ```bash
 claude mcp add --transport http innkeeper "$INNKEEPER_URL/mcp" \
-  --header "Authorization: Bearer $(innkeeper token create claude write)"
+  --header "Authorization: Bearer $(docker compose exec -T api innkeeper token create claude write)"
 ```
 
 The `push` tool needs the `confirm` value from `preview_push`, so a push

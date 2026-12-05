@@ -40,6 +40,7 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const u = new URL(req.url);
       if (u.pathname === "/api/jobs/5") return json({ ...job, progress });
+      if (u.pathname === "/api/instances") return json([{ id: 3, plugin: "sillytavern", label: "SillyTavern", config: {}, secrets: [] }]);
       return json({}, 404);
     }),
   );
@@ -87,7 +88,8 @@ test("verdict chips filter the rows", async () => {
 });
 
 test("a running sync shows its progress", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => json({ ...job, status: "running", progress: { done: 2, total: 9 } })));
+  vi.stubGlobal("fetch", vi.fn(async (req: Request) =>
+    new URL(req.url).pathname === "/api/jobs/5" ? json({ ...job, status: "running", progress: { done: 2, total: 9 } }) : json([])));
   renderQueue();
   expect(await screen.findByText(/2 of 9/)).toBeInTheDocument();
   expect(within(document.body).queryByRole("table")).not.toBeInTheDocument();
@@ -186,4 +188,10 @@ test("the auto_imported chip shows the auto-imported rows, with the same label o
   expect(screen.getByRole("link", { name: "Ann" })).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Bo" })).not.toBeInTheDocument();
   expect(screen.getAllByText("Imported automatically")).toHaveLength(2);
+});
+
+test("names the app it synced and links to the cards it lacks", async () => {
+  renderQueue();
+  expect(await screen.findByRole("heading", { name: "SillyTavern sync" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "2 library cards" })).toHaveAttribute("href", "/cards?f=-target%3A3");
 });

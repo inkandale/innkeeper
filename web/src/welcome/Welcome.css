@@ -91,7 +91,12 @@
   font-size: 0.75rem;
 }
 
+/* Undoes the card grid's status dot, which shares the class name. */
 .welcome .badge {
+  width: auto;
+  height: auto;
+  box-shadow: none;
+  white-space: nowrap;
   margin-left: calc(var(--space) * 0.5);
   border: 1px solid var(--accent);
   border-radius: 4px;

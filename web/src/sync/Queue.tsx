@@ -1,8 +1,10 @@
 import { Fragment, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
+import { instancesQuery } from "../api/queries";
 import { finished, progressText, useJob } from "../settings/jobUtil";
 import { count } from "../shell/count";
-import { optionLabel, reviewPath, rowKey, rows, snapshotOf, statusLabel, type Candidate, type Item } from "./sync";
+import { optionLabel, reviewPath, rowKey, rows, snapshotOf, statusLabel, syncSummary, type Candidate, type Item } from "./sync";
 import "./Sync.css";
 
 /** auto is what a sync did to an item by itself, or undefined. */
@@ -28,24 +30,23 @@ export function Queue() {
     !verdict || i.verdict === verdict || auto(i) === verdict;
   // A character shown only for a matching world book is context.
   const shown = all.filter((r) => ownMatch(r.item) || r.item.lorebooks?.some((lb) => lb.verdict === verdict));
-  const instance = snap?.params.instance_id ?? 0;
+  const instance = snap?.params.instance_id ?? j?.instance_id ?? 0;
+  const appName = useQuery(instancesQuery).data?.find((i) => i.id === instance)?.label;
 
   // Matches the CLI: bound items without a suggestion or error are in sync, and auto-applied rows are done.
   const left = (i: Item) => !auto(i) && (i.verdict !== "bound" || !!i.suggested || !!i.error);
   const nothingLeft = !all.some((r) => left(r.item) || r.item.lorebooks?.some(left));
-  const summary = [
-    [snap?.totals?.auto_imported, "imported"],
-    [snap?.totals?.auto_bound, "bound"],
-    [snap?.totals?.auto_pulled, "brought in from the app"],
-  ]
-    .filter(([n]) => n)
-    .map(([n, w]) => `${n} ${w}`)
-    .join(", ");
+  const summary = snap ? syncSummary(snap) : "";
 
   const note = (!!snap?.missing?.length || !!snap?.unpushed?.length) && (
     <p className="muted">
       {!!snap.missing?.length && `${count(snap.missing.length, "bound card")} the app no longer has. `}
-      {!!snap.unpushed?.length && `${count(snap.unpushed.length, "library card")} with no copy in this app.`}
+      {!!snap.unpushed?.length && (
+        <>
+          <Link to={`/cards?f=${encodeURIComponent(`-target:${instance}`)}`}>{count(snap.unpushed.length, "library card")}</Link> with
+          no copy in this app.
+        </>
+      )}
     </p>
   );
 
@@ -56,7 +57,7 @@ export function Queue() {
       <p>
         <Link to="/sync">← Sync</Link>
       </p>
-      <h1>Sync #{j.id}</h1>
+      <h1>{appName ? `${appName} sync` : `Sync #${j.id}`}</h1>
       {snap && (
         <p className="muted">
           What this sync found. Work through what needs you in <Link to={`/sync/changes?instance_id=${instance}`}>Changes</Link>.

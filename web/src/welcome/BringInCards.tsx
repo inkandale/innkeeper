@@ -7,7 +7,14 @@ import { ImportForm, importers, JobLine } from "../cards/ImportForm";
 import type { Job } from "../settings/jobUtil";
 import { useLibrary } from "../shell/library";
 import { Loading } from "../shell/Loading";
+import { snapshotOf, syncSummary } from "../sync/sync";
 import { useFinish } from "./Welcome";
+
+/** syncText is what a finished sync did, or "" while it runs. */
+const syncText = (j: Job) => {
+  const snap = snapshotOf(j);
+  return snap ? syncSummary(snap) || "nothing new" : "";
+};
 
 /** BringInCards syncs the apps that were set up and imports uploaded files and page URLs. */
 export function BringInCards() {
@@ -52,7 +59,7 @@ export function BringInCards() {
       {apps.map((i) => (
         <div key={i.id}>
           {started[i.id] ? (
-            <JobLine label={i.label} id={started[i.id]!} to={`/sync/reconciles/${started[i.id]}`} />
+            <JobLine label={i.label} id={started[i.id]!} to={`/sync/reconciles/${started[i.id]}`} text={syncText} />
           ) : (
             <button className="button" disabled={pull.isPending} onClick={() => pull.mutate(i.id)}>
               Sync {i.label}

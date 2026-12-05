@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { NavLink, Outlet, useMatch, useNavigate } from "react-router";
+import { Navigate, NavLink, Outlet, useMatch, useNavigate } from "react-router";
 import { api, must } from "../api/client";
 import { instancesQuery, pluginsQuery, settingsQuery } from "../api/queries";
+import { Loading } from "../shell/Loading";
 import { setupPlugins } from "./wizard";
 import "./Welcome.css";
 
@@ -17,6 +18,14 @@ export function useFinish() {
     },
     meta: { toast: false },
   });
+}
+
+/** ResumeWizard opens the wizard where the owner left off: setting up plugins once any are installed, otherwise choosing them. */
+export function ResumeWizard() {
+  const plugins = useQuery(pluginsQuery);
+  if (plugins.error) return <p className="error">{plugins.error.message}</p>;
+  if (plugins.isPending) return <Loading />;
+  return <Navigate to={setupPlugins(plugins.data ?? []).length ? "/welcome/setup" : "/welcome/plugins"} replace />;
 }
 
 /** Welcome is the setup wizard: a rail of steps beside the current one. */

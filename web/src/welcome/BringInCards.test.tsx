@@ -17,8 +17,10 @@ let instances: unknown[];
 let sent: { method: string; path: string; body?: unknown }[];
 let blobGate: Promise<void>;
 let importGate: Promise<void>;
+let jobs: Record<string, unknown>;
 beforeEach(() => {
   sent = [];
+  jobs = {};
   blobGate = Promise.resolve();
   importGate = Promise.resolve();
   vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
@@ -47,7 +49,7 @@ beforeEach(() => {
         sent.push({ method: "PATCH", path: u.pathname, body });
         return json({ theme: "", ...(body as object) });
       }
-      if (u.pathname.startsWith("/api/jobs/")) return json(job(Number(u.pathname.split("/").pop())));
+      if (u.pathname.startsWith("/api/jobs/")) return json(jobs[u.pathname] ?? job(Number(u.pathname.split("/").pop())));
       return json([]);
     }),
   );
@@ -186,4 +188,16 @@ test("a plugin that only follows site sources isn't offered as an app to sync", 
   renderStep();
   expect(await screen.findByLabelText("Import from a page URL")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Sync url-import" })).not.toBeInTheDocument();
+});
+
+test("a finished sync says what it brought in", async () => {
+  plugins = [plugin("lumiverse", ["push", "pull"])];
+  instances = [instance(5, "lumiverse", "Lumiverse")];
+  jobs["/api/jobs/1"] = {
+    ...job(1), kind: "target.reconcile", status: "succeeded",
+    progress: { params: { instance_id: 5 }, items: [], lorebooks: [], missing: [], unpushed: [], totals: { auto_imported: 2, auto_bound: 1 } },
+  };
+  renderStep();
+  await userEvent.click(await screen.findByRole("button", { name: "Sync Lumiverse" }));
+  expect(await screen.findByRole("link", { name: "Lumiverse: 2 imported, 1 bound" })).toBeInTheDocument();
 });

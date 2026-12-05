@@ -52,7 +52,7 @@ func TestDetectQueuePages(t *testing.T) {
 	for i, k := range []*Kind{Card, Lorebook, Card} {
 		data := `{"name": "A", "entries": []}`
 		if k == Card {
-			data = `{"spec": "chara_card_v3", "data": {"name": "A"}}`
+			data = fmt.Sprintf(`{"spec": "chara_card_v3", "data": {"name": "A", "description": "%d"}}`, i)
 		}
 		got, err := lib.ImportItem(ctx, PluginItem{Kind: k, InstanceID: inst, Provenance: fmt.Sprintf("p:%d", i), Source: "plugin:p", Data: []byte(data)})
 		if err != nil {

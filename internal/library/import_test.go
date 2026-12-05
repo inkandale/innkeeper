@@ -114,9 +114,15 @@ func TestImportSameItemTwiceAddsNothing(t *testing.T) {
 		t.Fatalf("%d revisions, want 1", n)
 	}
 
-	// The same content from another item is a different card, with a free slug.
-	other := imp("copy.png", `{"name": "Brakka"}`)
-	third := imp("third.png", `{"name": "Brakka"}`)
+	// The same file under another item, such as an upload of a file a folder
+	// import already read, adds nothing either.
+	if upload := imp("3f9a.png", `{"name": "Brakka"}`); upload.Outcome != Unchanged || upload.ID != first.ID {
+		t.Fatalf("same content from another item = %+v", upload)
+	}
+
+	// Other content with the same name is a different card, with a free slug.
+	other := imp("copy.png", `{"name": "Brakka", "description": "a copy"}`)
+	third := imp("third.png", `{"name": "Brakka", "description": "a third"}`)
 	for id, want := range map[int64]string{other.ID: "brakka-2", third.ID: "brakka-3"} {
 		if c, _ := lib.Cards.Get(context.Background(), id); c.Slug != want {
 			t.Fatalf("slug = %q, want %q", c.Slug, want)

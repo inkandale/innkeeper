@@ -353,6 +353,23 @@ func (l *Library) importEntity(ctx context.Context, tx pgx.Tx, s *Entities, it P
 		WHERE e.library_id = $1 AND e.provenance = $2 ORDER BY e.id DESC LIMIT 1`,
 		it.LibraryID, it.Provenance, r.contentHash, r.avatar).Scan(&out.ID, &out.RevisionID, &headHash, &headAvatar, &stored)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// The same file under another item name, such as an upload of a file a
+		// folder import already read, is a copy the instance already has.
+		key, err := l.AvatarKey(ctx, e.AvatarBlob)
+		if err != nil {
+			return Imported{}, err
+		}
+		err = tx.QueryRow(ctx, `SELECT e.id, e.head_revision_id FROM binding b JOIN `+s.k.Table+` e ON e.id = b.`+s.k.FK+`
+			WHERE b.instance_id = $1 AND b.imported AND e.library_id = $2 AND b.accepted_hash = $3
+				AND coalesce(b.avatar_hash, '') = $4
+			ORDER BY e.id LIMIT 1`,
+			it.InstanceID, it.LibraryID, r.contentHash, key).Scan(&out.ID, &out.RevisionID)
+		if err == nil {
+			return out, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Imported{}, err
+		}
 		ent, rev, err := s.createFree(ctx, tx, Slugify(name), it.LibraryID, it.Provenance, r)
 		if err != nil {
 			return Imported{}, err

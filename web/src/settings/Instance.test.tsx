@@ -375,6 +375,27 @@ test("turning off the last permission sends an empty grants list", async () => {
   expect(sent[0]?.body).toEqual({ grants: [] });
 });
 
+test("a new instance starts with every permission ticked", async () => {
+  const user = userEvent.setup();
+  const assistant = { ...ai, capabilities: ["action", "records", "ui"], permissions: ["panel", "library.read", "cards.edit"], ui_title: "AI Assistant" };
+  const router = createMemoryRouter(
+    [{ path: "/", element: <InstanceForm plugin={{ ...assistant, title: "Forge", source: "official", builtin: false, multiple_instances: false, status: "ready" } satisfies Plugin} onSaved={() => {}} /> }],
+    { initialEntries: ["/"] },
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Toasts>
+        <RouterProvider router={router} />
+      </Toasts>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByLabelText("Show AI Assistant")).toBeChecked();
+  await user.click(screen.getByLabelText("Library access"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]?.body).toMatchObject({ grants: ["panel", "cards.edit"] });
+});
+
 test("a ui plugin's Show switch comes first, named for its panel", async () => {
   const user = userEvent.setup();
   const assistant = { ...ai, capabilities: ["action", "records", "ui"], permissions: ["panel", "library.read", "cards.edit"], ui_title: "AI Assistant" };

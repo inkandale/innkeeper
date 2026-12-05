@@ -118,7 +118,8 @@ export function InstanceForm({
   const stored = {
     name: instance?.name ?? "",
     owner: instance?.owner_subject ?? "",
-    grants: instance?.grants ?? [],
+    // A new instance starts with every permission ticked; the owner sees them before saving and can untick any.
+    grants: instance?.grants ?? plugin.permissions ?? [],
     enrichOnChange: instance?.enrich_on_change ?? false,
     syncLibrary: instance?.sync_library ?? 1,
   };

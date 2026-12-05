@@ -1328,9 +1328,11 @@ permissions = ["library.read", "cards.push", "cards.collect", "cards.edit"]
 
 #### Permissions
 
-A permission does nothing until the owner grants it on the instance (all are
-off by default). `PATCH /instances/{id}` takes `grants`, which replaces the
-instance's grants.
+A permission does nothing until the owner grants it on the instance. The form
+for a new instance starts with every permission ticked, and the owner can
+untick any before saving. Through the API, an instance has no grants unless
+`POST /instances` lists them. `PATCH /instances/{id}` takes `grants`, which
+replaces the instance's grants.
 
 | Permission | Lets the plugin |
 |---|---|

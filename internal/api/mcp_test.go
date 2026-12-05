@@ -120,6 +120,10 @@ func TestMCPCards(t *testing.T) {
 	if !strings.Contains(got, `"bindings":[]`) || !strings.Contains(got, "Brakka") {
 		t.Fatalf("get_card = %s", got)
 	}
+	// In process, the API's schema link would name a made-up host.
+	if strings.Contains(got, "$schema") {
+		t.Fatalf("get_card has a schema link: %s", got)
+	}
 	update := map[string]any{"id": c.ID, "base_revision_id": c.Revision.ID, "data": map[string]any{"name": "Brakka", "first_mes": "Hail."}}
 	tool(t, s, "update_card", update, false)
 	if got := tool(t, s, "update_card", update, true); !strings.HasPrefix(got, "409") {

@@ -109,7 +109,25 @@ func (c caller) do(ctx context.Context, method, path string, body any) (reply, e
 	}
 	rec := httptest.NewRecorder()
 	c.api.ServeHTTP(rec, req)
-	return reply{rec.Code, rec.Body.Bytes()}, nil
+	return reply{rec.Code, withoutSchemaLink(rec.Body.Bytes())}, nil
+}
+
+// withoutSchemaLink drops the $schema link the API puts on an object body.
+// In process the request has no real host, so the link would name example.com.
+func withoutSchemaLink(body []byte) []byte {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(body, &obj) != nil || obj["$schema"] == nil {
+		return body
+	}
+	delete(obj, "$schema")
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	// Card text often holds HTML, which escaping would garble.
+	enc.SetEscapeHTML(false)
+	if enc.Encode(obj) != nil {
+		return body
+	}
+	return bytes.TrimSpace(b.Bytes())
 }
 
 // call makes one API request and returns its result as the tool's result.

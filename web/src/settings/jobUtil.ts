@@ -9,7 +9,7 @@ export const jobStates: Job["status"][] = ["queued", "running", "waiting", "succ
 
 export const finished = (j: Job) => j.status === "succeeded" || j.status === "failed";
 
-/** importText is a finished import's outcome in words, such as "3 imported, 1 skipped", or "". */
+/** importText is a finished import's outcome in words, such as "3 imported, 1 skipped", or "": a failed one that did nothing has only its error. */
 export function importText(j: Job): string {
   const p = j.progress as Record<string, unknown> | null;
   if (!finished(j) || typeof p?.imported !== "number") return "";
@@ -21,7 +21,8 @@ export function importText(j: Job): string {
     [n("skipped"), "skipped"],
     [n("failed"), "failed"],
   ].filter(([c]) => (c as number) > 0);
-  return parts.length ? parts.map(([c, w]) => `${c} ${w}`).join(", ") : "Nothing found";
+  if (parts.length) return parts.map(([c, w]) => `${c} ${w}`).join(", ");
+  return j.status === "failed" ? "" : "Nothing found";
 }
 
 /** progressText is "done of total" from a bulk job's children or a job's progress, plus any failed and skipped, or "". */

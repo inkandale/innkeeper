@@ -91,7 +91,8 @@ test("imports the folder an importer reads", async () => {
   plugins = [{ ...plugin("card-import", ["import"]), inputs: ["file", "folder"] }];
   instances = [instance(6, "card-import", "Card import")];
   renderStep();
-  await userEvent.click(await screen.findByRole("button", { name: "Import folder" }));
+  expect(await screen.findByRole("link", { name: "Where to put files" })).toHaveAttribute("href", expect.stringContaining("using.md#importing"));
+  await userEvent.click(screen.getByRole("button", { name: "Import folder" }));
   await vi.waitFor(() =>
     expect(sent).toEqual([{ method: "POST", path: "/api/imports", body: { instance_id: 6, library: 1, params: {} } }]),
   );
@@ -120,11 +121,22 @@ test("uploads files to the card importer", async () => {
   expect(await screen.findByRole("link", { name: /brakka\.png/ })).toHaveAttribute("href", "/settings/jobs/2");
 });
 
-test("imports a page URL with the URL importer", async () => {
+test("a finished import of one card links to that card", async () => {
   plugins = [{ ...plugin("url-import", ["import"]), inputs: ["url"] }];
   instances = [instance(7, "url-import", "url-import")];
+  jobs["/api/jobs/1"] = { ...job(1), status: "succeeded", progress: { imported: 1, cards: [42] } };
   renderStep();
   await userEvent.type(await screen.findByLabelText("Import from a page URL"), "https://chub.ai/characters/u/brakka");
+  await userEvent.click(screen.getByRole("button", { name: "Import" }));
+  await vi.waitFor(() => expect(screen.getByRole("link", { name: /brakka: 1 imported/ })).toHaveAttribute("href", "/cards/42"));
+});
+
+test("imports a page URL with the URL importer", async () => {
+  plugins = [{ ...plugin("url-import", ["import"]), inputs: ["url"], description: "Reads links from chub.ai." }];
+  instances = [instance(7, "url-import", "url-import")];
+  renderStep();
+  expect(await screen.findByText("Reads links from chub.ai.")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Import from a page URL"), "https://chub.ai/characters/u/brakka");
   await userEvent.click(screen.getByRole("button", { name: "Import" }));
   await vi.waitFor(() =>
     expect(sent).toEqual([

@@ -15,6 +15,7 @@ test("importText counts what a finished import did, or says it found nothing", (
   expect(importText(done({ imported: 3, revised: 0, pending: 0, skipped: 1, failed: 0 }))).toBe("3 imported, 1 skipped");
   expect(importText(done({ imported: 0, revised: 2, pending: 1, skipped: 0, failed: 1 }))).toBe("2 updated, 1 waiting for review, 1 failed");
   expect(importText(done({ imported: 0, revised: 0, pending: 0, skipped: 0, failed: 0 }))).toBe("Nothing found");
+  expect(importText(job({ kind: "import", status: "failed", progress: { imported: 0 } }))).toBe("");
   expect(importText(job({ kind: "import", status: "running", progress: { imported: 1 } }))).toBe("");
   expect(importText(job({ kind: "target.reconcile", status: "succeeded", progress: { totals: {} } }))).toBe("");
 });

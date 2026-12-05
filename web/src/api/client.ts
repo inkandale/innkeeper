@@ -42,8 +42,16 @@ const unreachable: Middleware = {
   },
 };
 
+const docs = "https://github.com/inkandale/innkeeper/blob/main/docs";
+
 /** firstLoginDocs explains how to set up the first login provider. */
-export const firstLoginDocs = "https://github.com/inkandale/innkeeper/blob/main/docs/running.md#first-login";
+export const firstLoginDocs = `${docs}/running.md#first-login`;
+
+/** importingDocs explains where folder imports read from. */
+export const importingDocs = `${docs}/using.md#importing`;
+
+/** inkDocs explains how to get the ink command line. */
+export const inkDocs = `${docs}/cli.md#ink`;
 
 // fetch is looked up per call, not bound once, so tests can stub it. The
 // base URL is absolute because Request rejects relative URLs outside a browser.

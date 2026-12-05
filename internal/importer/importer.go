@@ -31,6 +31,9 @@ const Kind = "import"
 // maxErrors is how many item errors a job's progress keeps.
 const maxErrors = 20
 
+// maxCards is how many card IDs a job's progress keeps.
+const maxCards = 20
+
 // bulkBufferBytes is how much item data a bulk import buffers before
 // storing it without waiting for the next checkpoint. Tests lower it.
 var bulkBufferBytes = 16 << 20
@@ -76,6 +79,8 @@ type progress struct {
 	Errors  []string `json:"errors,omitempty"`
 	// Warnings are problems that cost an item part of what it sent, such as an undeclared value.
 	Warnings []string `json:"warnings,omitempty"`
+	// Cards are the first few cards the import stored or already had, for its results to link to.
+	Cards []int64 `json:"cards,omitempty"`
 }
 
 // session is one running import.run call.
@@ -272,6 +277,7 @@ func (s *session) store(item string, it library.PluginItem, warnings ...string) 
 	got, err := s.im.Lib.ImportItem(s.ctx, it)
 	err = invalid(err)
 	s.count(item, got, err)
+	s.sawCard(it, got, err)
 	if cardChanged(it, got, err) {
 		s.run.AddCardsChanged(1)
 		s.changed = append(s.changed, got.ID)
@@ -290,7 +296,7 @@ func (s *session) flush(cp json.RawMessage) {
 	}
 	s.mu.Lock()
 	before := s.p
-	before.Errors, before.Warnings = slices.Clone(s.p.Errors), slices.Clone(s.p.Warnings)
+	before.Errors, before.Warnings, before.Cards = slices.Clone(s.p.Errors), slices.Clone(s.p.Warnings), slices.Clone(s.p.Cards)
 	s.mu.Unlock()
 	var auto, changed []int64
 	err := s.im.Lib.ImportBatch(s.ctx, items, func(tx pgx.Tx, got []library.Imported, errs []error) error {
@@ -298,6 +304,7 @@ func (s *session) flush(cp json.RawMessage) {
 			s.warn(b.name, b.warnings)
 			err := invalid(errs[i])
 			s.count(b.name, got[i], err)
+			s.sawCard(b.it, got[i], err)
 			if cardChanged(b.it, got[i], err) {
 				changed = append(changed, got[i].ID)
 			}
@@ -351,6 +358,18 @@ func (s *session) warn(item string, problems []string) {
 // cardChanged reports whether storing it created or revised a card.
 func cardChanged(it library.PluginItem, got library.Imported, err error) bool {
 	return err == nil && it.Kind == library.Card && (got.Outcome == library.Created || got.Outcome == library.Revised)
+}
+
+// sawCard records a card the import stored or already had. A retry sends items again, so a card is kept once.
+func (s *session) sawCard(it library.PluginItem, got library.Imported, err error) {
+	if err != nil || it.Kind != library.Card || got.ID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.p.Cards) < maxCards && !slices.Contains(s.p.Cards, got.ID) {
+		s.p.Cards = append(s.p.Cards, got.ID)
+	}
 }
 
 func (s *session) count(item string, got library.Imported, err error) {

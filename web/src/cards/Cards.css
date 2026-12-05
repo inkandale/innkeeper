@@ -564,6 +564,48 @@
   border-bottom: 1px solid var(--border);
 }
 
+.import-form {
+  display: grid;
+  gap: calc(var(--space) * 1.5);
+  max-width: 40rem;
+  margin-bottom: var(--space);
+}
+
+.import-form > div,
+.import-form label,
+.import-form form {
+  display: grid;
+  gap: calc(var(--space) * 0.5);
+}
+
+.import-form form {
+  grid-template-columns: 1fr auto;
+  align-items: end;
+}
+
+.import-form form .muted {
+  grid-column: 1 / -1;
+}
+
+.import-form p {
+  margin: 0;
+}
+
+.import-form .muted {
+  font-size: 0.9em;
+}
+
+.import-form ::file-selector-button {
+  margin-right: var(--space);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.75);
+  padding: calc(var(--space) * 0.5 * var(--density)) calc(var(--space) * 1.25);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
 .facet-match {
   display: flex;
   gap: calc(var(--space) * 0.5);

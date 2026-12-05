@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,19 @@ func TestImportCards(t *testing.T) {
 	j, p = e.run(t, `{"cards": 3, "book": true, "avatar": true, "lorebooks": 1}`)
 	if p.Imported != 0 || p.Skipped != 4 || e.count(t, "card") != 3 || j.CardsChanged != 0 {
 		t.Fatalf("re-import: %d cards changed, progress %+v", j.CardsChanged, p)
+	}
+}
+
+func TestImportProgressNamesItsCards(t *testing.T) {
+	e := setup(t)
+	_, p := e.run(t, `{"cards": 1, "lorebooks": 1}`)
+	want := []int64{e.slugID(t, "card", "fake-0")}
+	if !slices.Equal(p.Cards, want) {
+		t.Fatalf("cards %v, want %v", p.Cards, want)
+	}
+	// A card the library already has is still the one the import was about.
+	if _, p = e.run(t, `{"cards": 1}`); !slices.Equal(p.Cards, want) {
+		t.Fatalf("re-import: cards %v, want %v", p.Cards, want)
 	}
 }
 

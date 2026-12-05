@@ -1,9 +1,9 @@
-import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, NavLink, Outlet, useMatch, useNavigate } from "react-router";
 import { api, must } from "../api/client";
 import { instancesQuery, pluginsQuery, settingsQuery } from "../api/queries";
 import { Loading } from "../shell/Loading";
-import { setupPlugins } from "./wizard";
+import { app, setupPlugins } from "./wizard";
 import "./Welcome.css";
 
 /** useFinish marks the wizard done and goes to the page it's given, the library by default. */
@@ -23,6 +23,27 @@ export function useFinish() {
   });
 }
 
+/** appCheck reads an app instance's characters, the wizard's test that the app can be reached. The rail and the steps share one answer. */
+export const appCheck = (id: number) =>
+  queryOptions({
+    queryKey: ["instance-check", id],
+    queryFn: async () => must(await api.GET("/instances/{id}/cards", { params: { path: { id } } })),
+    retry: false,
+    staleTime: Infinity,
+  });
+
+/** useAppChecks checks every app that's set up, and returns the instances that can't be reached and the ones still being checked. */
+export function useAppChecks() {
+  const plugins = useQuery(pluginsQuery);
+  const instances = useQuery(instancesQuery);
+  const apps = (instances.data ?? []).filter((i) => (plugins.data ?? []).some((p) => p.name === i.plugin && app(p)));
+  const checks = useQueries({ queries: apps.map((i) => appCheck(i.id)) });
+  return {
+    unreachable: apps.filter((_, n) => checks[n]!.isError),
+    checking: apps.filter((_, n) => checks[n]!.isFetching),
+  };
+}
+
 /** ResumeWizard opens the wizard where the owner left off: setting up plugins once any are installed, otherwise choosing them. */
 export function ResumeWizard() {
   const plugins = useQuery(pluginsQuery);
@@ -36,16 +57,15 @@ export function Welcome() {
   const plugins = useQuery(pluginsQuery);
   const instances = useQuery(instancesQuery);
   const setUp = new Set((instances.data ?? []).map((i) => i.plugin));
-  // The latest connection check of each plugin, so one that can't reach its app isn't ticked off.
-  const checks = useMutationState({
-    filters: { mutationKey: ["instance-check"] },
-    select: (m) => [m.options.mutationKey?.[1], m.state.status] as const,
-  });
-  const unreachable = new Set(Object.entries(Object.fromEntries(checks)).filter(([, s]) => s === "error").map(([name]) => name));
+  // An app that can't be reached isn't ticked off, nor is one still being checked.
+  const checks = useAppChecks();
+  const unreachable = new Set(checks.unreachable.map((i) => i.plugin));
+  const checking = new Set(checks.checking.map((i) => i.plugin));
   const finish = useFinish();
+  const mark = (name: string) => (checking.has(name) ? "" : unreachable.has(name) ? "! " : setUp.has(name) ? "✓ " : "");
   const sub = (p: { name: string; title: string }) => (
     <NavLink key={p.name} className="sub" to={`/welcome/setup/${encodeURIComponent(p.name)}`}>
-      {unreachable.has(p.name) ? "! " : setUp.has(p.name) && "✓ "}
+      {mark(p.name)}
       {p.title}
     </NavLink>
   );
@@ -55,7 +75,7 @@ export function Welcome() {
     <div className="welcome">
       <nav className="welcome-rail" aria-label="Setup steps">
         <span className="done">✓ Claimed</span>
-        <NavLink to="/welcome/plugins">1. Connect your app</NavLink>
+        <NavLink to="/welcome/plugins">1. Choose what to connect</NavLink>
         {setupPlugins(plugins.data ?? []).map(sub)}
         <NavLink to="/welcome/cards">2. Bring in cards</NavLink>
         <NavLink to="/welcome/done">3. Start using it</NavLink>

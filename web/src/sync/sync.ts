@@ -63,6 +63,13 @@ export function snapshotOf(job: { status: string; progress: unknown } | undefine
   return p && typeof p === "object" && "params" in p ? (p as Snapshot) : undefined;
 }
 
+/** syncProblem names the apps a finished sync of every app couldn't sync, or "". The job's progress is SyncResult in internal/wire/reconcile.go. */
+export function syncProblem(job: { progress: unknown }, label: (instance: number) => string): string {
+  const apps = (job.progress as { apps?: { instance_id: number; error?: string }[] | null } | null)?.apps ?? [];
+  const failed = apps.filter((a) => a.error).map((a) => label(a.instance_id));
+  return failed.length ? `Couldn't sync ${failed.join(", ")}` : "";
+}
+
 /** syncSummary is what a sync did by itself, such as "2 imported (Ann, Bo), 1 bound (Cy)", or "" when it did nothing. */
 export function syncSummary(s: Snapshot): string {
   const items = rows(s).flatMap((r) => [r.item, ...(r.item.lorebooks ?? [])]);

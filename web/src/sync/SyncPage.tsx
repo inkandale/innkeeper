@@ -6,12 +6,12 @@ import type { components } from "../api/schema";
 import { changeCountsQuery, instancesQuery, librariesQuery, pluginsQuery } from "../api/queries";
 import { age, finished, useJob, type Job } from "../settings/jobUtil";
 import { useLibrary } from "../shell/library";
-import { needsYou, sourceChanges, stateCounts } from "./sync";
+import { needsYou, sourceChanges, stateCounts, syncProblem } from "./sync";
 import "./Sync.css";
 import { toastJob } from "../shell/Toasts";
 
-/** useRun starts a job and watches it until it finishes, then refreshes the page's counts. */
-function useRun(start: () => Promise<Job>, text: string) {
+/** useRun starts a job and watches it until it finishes, then refreshes the page's counts. problem is what a run that succeeded still got wrong. */
+function useRun(start: () => Promise<Job>, text: string, problem?: (j: Job) => string) {
   const qc = useQueryClient();
   const [id, setId] = useState<number>();
   const job = useJob(id ?? 0, {
@@ -34,7 +34,7 @@ function useRun(start: () => Promise<Job>, text: string) {
       // The response is the job, so a joined run doesn't read as finished from an older fetch.
       qc.setQueryData(["job", j.id], j);
       setId(j.id);
-      toastJob(j, text);
+      toastJob(j, text, undefined, problem);
     },
   });
   return { start: () => run.mutate(), busy: run.isPending || id !== undefined };
@@ -64,7 +64,11 @@ export function Sync() {
   const cantCheck = targets.some((i) => stateCounts(facets.data?.facets?.targets, i.id).cant_check > 0);
 
   const refresh = useRun(async () => must(await api.POST("/scans")), "Refreshing every app…");
-  const sync = useRun(async () => must(await api.POST("/syncs", { body: {} })), "Syncing every app…");
+  const sync = useRun(
+    async () => must(await api.POST("/syncs", { body: {} })),
+    "Syncing every app…",
+    (j) => syncProblem(j, (id) => targets.find((i) => i.id === id)?.label ?? `app ${id}`),
+  );
   const checkSources = useRun(
     async () => must(await api.POST("/source-checks", { params: { query: { library } } })),
     `Checking every source in ${libraryName} for updates…`,
@@ -148,7 +152,7 @@ export function Sync() {
                   {cantCheck && <td>{c.cant_check}</td>}
                   <td>
                     {last ? (
-                      <Link to={`/sync/reconciles/${last.id}`}>
+                      <Link className={last.status === "failed" ? "error" : undefined} to={`/sync/reconciles/${last.id}`}>
                         {age(last.created_at)} ago{last.status !== "succeeded" && ` (${last.status})`}
                       </Link>
                     ) : runs.isPending ? (

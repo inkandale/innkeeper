@@ -28,7 +28,11 @@ beforeEach(() => {
           { name: "lumiverse", source: "official", builtin: false, version: "1", capabilities: ["push", "pull"], secrets: [] },
           { name: "card-codec", source: "builtin", builtin: true, version: "1", capabilities: ["codec"], secrets: [] },
         ].filter((p) => lumiverse || p.name !== "lumiverse")));
-      if (req.method === "POST" && u.pathname === "/api/instances") return json({ id: 9, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] });
+      if (req.method === "POST" && u.pathname === "/api/instances") {
+        instances = [{ id: 9, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] }];
+        return json(instances[0]);
+      }
+      if (u.pathname === "/api/instances/1/cards") return json([]);
       if (u.pathname === "/api/instances") return json(instances);
       if (u.pathname === "/api/instances/9/cards") return json({ title: "Bad Gateway", status: 502, detail: "connection refused" }, 502);
       const body = await req.json();
@@ -88,7 +92,12 @@ test("the rail flags a plugin that can't reach its app instead of ticking it off
     </QueryClientProvider>,
   );
   expect(await screen.findByText("connection refused")).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "! lumiverse" })).toBeInTheDocument();
+});
+
+test("the rail flags an app set up on an earlier visit that can't be reached", async () => {
   instances = [{ id: 9, plugin: "lumiverse", label: "Lumiverse", config: {}, secrets: [] }];
+  renderWizard();
   expect(await screen.findByRole("link", { name: "! lumiverse" })).toBeInTheDocument();
 });
 

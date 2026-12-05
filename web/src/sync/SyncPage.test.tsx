@@ -12,8 +12,12 @@ function json(body: unknown, status = 200) {
 const now = new Date().toISOString();
 let posts: { path: string; body: unknown }[];
 let searchBodies: unknown[];
+let lastRun: object;
+let started: object;
 beforeEach(() => {
   searchBodies = [];
+  lastRun = { status: "succeeded" };
+  started = { status: "running", progress: {} };
   posts = [];
   vi.stubGlobal(
     "fetch",
@@ -39,10 +43,10 @@ beforeEach(() => {
           facets: { targets: [{ instance: 2, is: "in_sync", cards: 5 }, { instance: 2, is: "ahead", cards: 3 }, { instance: 2, is: "diverged", cards: 1 }, { instance: 2, is: "missing", cards: 2 }, { instance: 2, is: "cant_check", cards: 4 }] },
         });
       if (u.pathname === "/api/jobs" && u.searchParams.get("kind") === "target.reconcile")
-        return json([{ id: 5, instance_id: 2, kind: "target.reconcile", status: "succeeded", created_at: now, payload: {}, progress: { totals: { bound: 9, auto_bound: 1, auto_imported: 2, auto_pulled: 3 } } }]);
+        return json([{ id: 5, instance_id: 2, kind: "target.reconcile", created_at: now, payload: {}, progress: { totals: { bound: 9, auto_bound: 1, auto_imported: 2, auto_pulled: 3 } }, ...lastRun }]);
       if (u.pathname === "/api/sync/changes")
         return json({ rows: [], counts: { "2": { differs: 2, both_changed: 1, error: 1, new: 3, ahead: 3, missing: 2 }, "4": { update: 2, missing: 1, error: 1 } } });
-      if (u.pathname === "/api/jobs/6") return json({ id: 6, kind: "x", status: "running", created_at: now, payload: {}, progress: {} });
+      if (u.pathname === "/api/jobs/6") return json({ id: 6, kind: "x", created_at: now, payload: {}, ...started });
       if (req.method === "POST" && u.pathname !== "/api/cards/search") {
         posts.push({ path: u.pathname + u.search, body: await req.json().catch(() => undefined) });
         return json({ id: 6, kind: "x", status: "queued", created_at: now, payload: {}, progress: {} }, 202);
@@ -112,6 +116,20 @@ test("Sync starts one run for every app", async () => {
   expect(await screen.findByText("Syncing every app…")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "View job" })).toHaveAttribute("href", "/settings/jobs/6");
   await waitFor(() => expect(screen.getByRole("button", { name: "Sync" })).toBeDisabled());
+});
+
+test("a sync that couldn't reach an app says so instead of done", async () => {
+  started = { status: "succeeded", progress: { apps: [{ instance_id: 2, job_id: 5, error: "connection refused" }] } };
+  renderSync();
+  await screen.findByRole("row", { name: /Lumiverse/ });
+  await userEvent.click(screen.getByRole("button", { name: "Sync" }));
+  expect(await screen.findByText("Couldn't sync Lumiverse")).toBeInTheDocument();
+});
+
+test("a failed last sync stands out in its row", async () => {
+  lastRun = { status: "failed" };
+  renderSync();
+  expect(await screen.findByRole("link", { name: /ago \(failed\)/ })).toHaveClass("error");
 });
 
 test("Refresh starts a scan", async () => {

@@ -28,7 +28,7 @@ Log in with any login provider (see
 
 After the claim, the setup wizard at `/welcome` has three steps:
 
-1. **Connect your app**: pick the app you chat in, or Card import if you only
+1. **Choose what to connect**: pick the app you chat in, or Card import if you only
    have files, and set it up.
 2. **Bring in cards**: sync the app and import files or links.
 3. **Start using it**: how to push cards and connect Claude, and optional AI

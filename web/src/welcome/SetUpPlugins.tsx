@@ -6,7 +6,8 @@ import { instancesQuery, pluginsQuery } from "../api/queries";
 import { InstanceForm } from "../settings/Instance";
 import { type InstanceInfo, type Plugin } from "../settings/Plugins";
 import { orderedProperties, type Schema } from "../settings/SchemaForm";
-import { nextStep, setupPlugins } from "./wizard";
+import { appCheck } from "./Welcome";
+import { app, nextStep, setupPlugins } from "./wizard";
 import { count } from "../shell/count";
 import { Loading } from "../shell/Loading";
 
@@ -71,20 +72,17 @@ function PluginStep({
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [saved, setSaved] = useState<InstanceInfo>();
+  const [created, setCreated] = useState<InstanceInfo>();
   const [editing, setEditing] = useState(false);
   const { missing, checking } = useMissingServices(plugin);
-  const check = useMutation({
-    // The rail reads this check's outcome to mark a plugin that can't reach its app.
-    mutationKey: ["instance-check", plugin.name],
-    mutationFn: async (id: number) => must(await api.GET("/instances/{id}/cards", { params: { path: { id } } })),
-    meta: { toast: false },
-  });
+  // An app set up on an earlier visit is checked again, so a connection that failed then doesn't pass for working.
+  const saved = created ?? (app(plugin) ? done[0] : undefined);
+  const check = useQuery({ ...appCheck(saved?.id ?? 0), enabled: !!saved });
   const afterSave = (inst: InstanceInfo) => {
     setEditing(false);
-    if (!plugin.capabilities?.includes("pull") || !plugin.capabilities.includes("push")) return navigate(next);
-    setSaved(inst);
-    check.mutate(inst.id);
+    if (!app(plugin)) return navigate(next);
+    setCreated(inst);
+    void qc.invalidateQueries({ queryKey: appCheck(inst.id).queryKey });
   };
 
   // Nothing to ask for, so create the instance straight away.
@@ -116,8 +114,8 @@ function PluginStep({
     return (
       <div className="panel">
         <h2>{saved.label}</h2>
-        {check.isPending && <p className="muted">Checking the connection…</p>}
-        {check.isSuccess && (
+        {check.isFetching && <p className="muted">Checking the connection…</p>}
+        {!check.isFetching && check.isSuccess && (
           <>
             <p>✓ Connected</p>
             <p className="muted">
@@ -128,11 +126,12 @@ function PluginStep({
             </button>
           </>
         )}
-        {check.isError && (
+        {!check.isFetching && check.isError && (
           <>
-            <p className="error">{check.error.message}</p>
+            <p className="error">Innkeeper couldn't read {saved.label}'s characters.</p>
+            <p className="muted">{check.error.message}</p>
             <div className="toolbar">
-              <button className="button" onClick={() => check.mutate(saved.id)}>
+              <button className="button" onClick={() => void check.refetch()}>
                 Retry
               </button>
               <button className="button" onClick={() => setEditing(true)}>

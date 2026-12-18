@@ -926,6 +926,20 @@ func TestResolveLeftOutWorldBookTakesItsSuggestion(t *testing.T) {
 	}
 }
 
+// A card's resolve binds the world books it links, so a world book compared
+// before that is bound by the time its own resolution runs.
+func TestResolveWorldBookBoundSinceItsComparison(t *testing.T) {
+	e, card, forge := worldBooks(t)
+	book := e.bindTo(true, "l1", forge)
+	if _, err := e.s.Resolve(e.ctx, library.Card, e.bindTo(false, "c1", card)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.s.Resolve(e.ctx, library.Lorebook, book)
+	if err != nil || res.CardID != forge || res.BindingID == 0 || e.lorebookStatus(forge) != "in_sync" {
+		t.Fatalf("result = %+v, %v, status %s", res, err, e.lorebookStatus(forge))
+	}
+}
+
 func TestResolveSharedWorldBookOnce(t *testing.T) {
 	e, card, forge := worldBooks(t)
 	r := e.bindTo(false, "c1", card)

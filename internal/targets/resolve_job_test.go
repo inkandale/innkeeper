@@ -115,7 +115,7 @@ func TestBulkResolveRetriesAPluginError(t *testing.T) {
 }
 
 // Children run as separate jobs, so a world book two cards share is bound by
-// the first; the second's resolution for it is stale and reported.
+// the first; the second finds it bound and binds its card too.
 func TestBulkResolveSharedWorldBook(t *testing.T) {
 	e, tova, forge := worldBooks(t)
 	dain := e.libCard(map[string]any{"name": "Dain", "description": "A miner."})
@@ -132,8 +132,8 @@ func TestBulkResolveSharedWorldBook(t *testing.T) {
 		r.Lorebooks = []Resolution{e.bindTo(true, "l1", forge)}
 		rs = append(rs, r)
 	}
-	if _, out := e.runResolve(rs); out["bind"] != 1 || out["stale"] != 1 {
-		t.Fatalf("outcomes %v", out)
+	if _, out := e.runResolve(rs); out["bind"] != 2 || len(e.links(dain)) != 1 {
+		t.Fatalf("outcomes %v, links %v", out, e.links(dain))
 	}
 }
 

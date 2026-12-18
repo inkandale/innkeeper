@@ -480,7 +480,7 @@ func (rs *resolver) bind(ctx context.Context, k kind, info, rinfo protocol.Targe
 	if err != nil {
 		return res, err
 	}
-	ancestor, err := rs.ancestor(ctx, k, r, id, head.id)
+	ancestor, boundSince, err := rs.ancestor(ctx, k, r, id, head.id)
 	if err != nil {
 		return res, err
 	}
@@ -496,6 +496,10 @@ func (rs *resolver) bind(ctx context.Context, k kind, info, rinfo protocol.Targe
 		choices: choices, def: r.Default, takeAppAvatar: takeAppAvatar, sameAvatar: sameAvatar})
 	if err != nil {
 		return res, err
+	}
+	if boundSince && plan.revise {
+		// Whoever bound it chose already, so only a resolve that leaves the library alone still holds.
+		return res, &staleItem{k: k, instanceID: r.InstanceID, remoteID: r.RemoteID, id: id}
 	}
 
 	// The app's copy is where the sources are, even if the target drops extensions,
@@ -597,24 +601,28 @@ func (rs *resolver) head(ctx context.Context, k kind, id int64) (headRow, error)
 
 // ancestor is the merge's common copy, or nil for none. It returns stale
 // unless the head and the item's binding are the ones r was compared against.
-func (rs *resolver) ancestor(ctx context.Context, k kind, r Resolution, id, headID int64) (json.RawMessage, error) {
+// boundSince means the item was bound to the card after r was compared unbound,
+// as a card's resolve binds its world books.
+func (rs *resolver) ancestor(ctx context.Context, k kind, r Resolution, id, headID int64) (ancestor json.RawMessage,
+	boundSince bool, err error) {
 	item, err := itemBinding(ctx, rs.tx, k, r.InstanceID, r.RemoteID, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	ancestor := item.ancestor(id)
+	ancestor = item.ancestor(id)
 	ancestorHash := ""
 	if ancestor != nil {
 		ancestorHash = item.acceptedHash
 	}
+	boundSince = r.AcceptedHash == "" && ancestor != nil
 	// Hunk IDs and statuses come from the compared head and ancestor, so choices can't apply to others.
-	if headID != r.BaseRevisionID || ancestorHash != r.AcceptedHash {
-		return nil, &staleItem{k: k, instanceID: r.InstanceID, remoteID: r.RemoteID, id: id}
+	if headID != r.BaseRevisionID || ancestorHash != r.AcceptedHash && !boundSince {
+		return nil, false, &staleItem{k: k, instanceID: r.InstanceID, remoteID: r.RemoteID, id: id}
 	}
-	if r.Base == "none" {
-		return nil, nil
+	if r.Base == "none" || boundSince {
+		return nil, boundSince, nil
 	}
-	return ancestor, nil
+	return ancestor, false, nil
 }
 
 // sameAvatar says whether the app's avatar is the same picture as the

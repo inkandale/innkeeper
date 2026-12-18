@@ -131,7 +131,8 @@ type Resolution struct {
 	// BaseRevisionID is the comparison's head_revision_id; a moved head is stale.
 	BaseRevisionID int64 `json:"base_revision_id" required:"false"`
 	// AcceptedHash is the comparison's accepted_hash, empty for an item that
-	// wasn't bound to the card; a binding that changed since is stale.
+	// wasn't bound to the card; a binding that changed since is stale, unless
+	// the item was only bound and the resolve leaves the library as it is.
 	AcceptedHash string `json:"accepted_hash" required:"false"`
 	// BindingID is the item's live binding as the comparison or reconcile saw
 	// it; 0 means it was unbound. An import whose binding changed since is stale.
